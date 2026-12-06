@@ -47,9 +47,8 @@ class HomeDashboardPage extends StatelessWidget {
   }
 
   void _onModuleTap(BuildContext context, _Module module) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (context) => module.page),
-    );
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (context) => module.page));
   }
 
   @override
