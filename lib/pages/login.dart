@@ -7,9 +7,7 @@ class LoginPage extends StatelessWidget {
 
   void _openHome(BuildContext context) {
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(
-        builder: (context) => const HomeDashboardPage(),
-      ),
+      MaterialPageRoute<void>(builder: (context) => const HomeDashboardPage()),
     );
   }
 

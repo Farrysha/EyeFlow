@@ -34,9 +34,7 @@ class PlaceholderPage extends StatelessWidget {
                             ),
                           ),
                           const Expanded(
-                            child: Center(
-                              child: _EyeFlowWordmark(),
-                            ),
+                            child: Center(child: _EyeFlowWordmark()),
                           ),
                           const SizedBox(width: 48),
                         ],
