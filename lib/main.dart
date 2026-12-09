@@ -1,24 +1,29 @@
 import 'package:flutter/material.dart';
-import 'pages/verification_page.dart'; // adjust if you put the file elsewhere
+
+import 'pages/login.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(const EyeFlowApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class EyeFlowApp extends StatelessWidget {
+  const EyeFlowApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'EyeFlow',
+      title: 'EYE FLOW',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        scaffoldBackgroundColor: Colors.white,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2D5F46)),
+        scaffoldBackgroundColor: const Color(0xFFF6F7FB),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFFF1A1A),
+          brightness: Brightness.light,
+        ),
+        fontFamily: 'Roboto',
       ),
-      home: const VerificationPage(),
+      home: const LoginPage(),
     );
   }
 }
