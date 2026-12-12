@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../models/models.dart';
+import '../providers/auth_provider.dart';
 import 'inventory.dart';
 import 'production.dart';
 import 'reports.dart';
 import 'verification.dart';
+import 'tracking.dart';
 
 class HomeDashboardPage extends StatelessWidget {
   const HomeDashboardPage({super.key});
@@ -14,6 +18,7 @@ class HomeDashboardPage extends StatelessWidget {
       subtitle: 'Receive raw materials, scan invoices & track stock',
       icon: Icons.view_in_ar_outlined,
       tint: Color(0xFFE5F7EC),
+      features: {Feature.inventory},
       page: InventoryPage(),
     ),
     _Module(
@@ -21,43 +26,64 @@ class HomeDashboardPage extends StatelessWidget {
       subtitle: 'Create batches, record ingredients, output & wastage',
       icon: Icons.factory_outlined,
       tint: Color(0xFFE7EEFB),
+      features: {Feature.production},
       page: ProductionPage(),
     ),
     _Module(
-      title: 'VERIFICATION & BATCH TRACKING',
-      subtitle: 'Review pending submission & trace batch history',
+      title: 'PRODUCTION VERIFICATION',
+      subtitle: 'Review and approve production records',
       icon: Icons.shield_outlined,
       tint: Color(0xFFFFF4D4),
+      features: {Feature.verification},
       page: VerificationPage(),
+    ),
+    _Module(
+      title: 'BATCH TRACKING',
+      subtitle: 'Monitor and trace production batch progress',
+      icon: Icons.track_changes_outlined,
+      tint: Color(0xFFDFF3F5),
+      features: {Feature.batchTracking},
+      page: BatchTrackingPage(),
     ),
     _Module(
       title: 'REPORT, COSTING & AI ASSISTANT',
       subtitle: 'View manufacturing cost, wastage and ask AI',
       icon: Icons.receipt_long_outlined,
       tint: Color(0xFFF3E8FF),
+      features: {Feature.reports, Feature.aiAssistant},
       page: ReportsPage(),
     ),
   ];
 
-  void _openLoginPlaceholder(BuildContext context) {
+  void _openAccountDialog(BuildContext context) {
     showDialog<void>(
       context: context,
-      builder: (context) => const _LoginPlaceholderDialog(),
+      builder: (context) => const _AccountDialog(),
     );
   }
 
-  void _onModuleTap(BuildContext context, _Module module) {
+  void _onModuleTap(BuildContext context, _Module module, AuthProvider auth) {
+    if (!module.features.any(auth.can)) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('You have no access to this.')),
+        );
+      return;
+    }
     Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (context) => module.page));
   }
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+
     return Scaffold(
       backgroundColor: const Color(0xFF1C1C1E),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 430),
+          constraints: const BoxConstraints(maxWidth: double.infinity),
           child: ColoredBox(
             color: const Color(0xFFF6F7FB),
             child: Column(
@@ -97,7 +123,10 @@ class HomeDashboardPage extends StatelessWidget {
                             ),
                           ),
                           _LoginAvatar(
-                            onPressed: () => _openLoginPlaceholder(context),
+                            initial: (auth.user?.fullName.isNotEmpty ?? false)
+                                ? auth.user!.fullName[0].toUpperCase()
+                                : '?',
+                            onPressed: () => _openAccountDialog(context),
                           ),
                         ],
                       ),
@@ -105,7 +134,8 @@ class HomeDashboardPage extends StatelessWidget {
                       for (final module in _modules) ...[
                         _ModuleCard(
                           module: module,
-                          onTap: () => _onModuleTap(context, module),
+                          locked: !module.features.any(auth.can),
+                          onTap: () => _onModuleTap(context, module, auth),
                         ),
                         const SizedBox(height: 14),
                       ],
@@ -160,28 +190,29 @@ class _EyeFlowHeader extends StatelessWidget {
 }
 
 class _LoginAvatar extends StatelessWidget {
-  const _LoginAvatar({required this.onPressed});
+  const _LoginAvatar({required this.initial, required this.onPressed});
 
+  final String initial;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: 'Login placeholder',
+      label: 'Account menu',
       child: Material(
         color: const Color(0xFFE6E8ED),
         shape: const CircleBorder(),
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: onPressed,
-          child: const SizedBox(
+          child: SizedBox(
             width: 42,
             height: 42,
             child: Center(
               child: Text(
-                'S',
-                style: TextStyle(
+                initial,
+                style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
                   color: Color(0xFF8B919C),
@@ -195,45 +226,29 @@ class _LoginAvatar extends StatelessWidget {
   }
 }
 
-class _LoginPlaceholderDialog extends StatelessWidget {
-  const _LoginPlaceholderDialog();
+class _AccountDialog extends StatelessWidget {
+  const _AccountDialog();
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.read<AuthProvider>();
+    final user = auth.user;
     return AlertDialog(
-      title: const Text('Sign in'),
-      content: const Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Login is a placeholder. Nothing is saved or checked.',
-            style: TextStyle(color: Color(0xFF6B7280), fontSize: 14),
-          ),
-          SizedBox(height: 16),
-          TextField(
-            enabled: false,
-            decoration: InputDecoration(
-              labelText: 'Email',
-              hintText: 'name@company.com',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          SizedBox(height: 12),
-          TextField(
-            enabled: false,
-            obscureText: true,
-            decoration: InputDecoration(
-              labelText: 'Password',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ],
+      title: Text(user?.fullName ?? 'Account'),
+      content: Text(
+        user == null ? '' : '${roleLabel(user.role)}\n${user.email}',
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Close'),
+        ),
+        FilledButton(
+          onPressed: () {
+            Navigator.of(context).pop();
+            auth.logout();
+          },
+          child: const Text('Log out'),
         ),
       ],
     );
@@ -241,83 +256,100 @@ class _LoginPlaceholderDialog extends StatelessWidget {
 }
 
 class _ModuleCard extends StatelessWidget {
-  const _ModuleCard({required this.module, required this.onTap});
+  const _ModuleCard({
+    required this.module,
+    required this.locked,
+    required this.onTap,
+  });
 
   final _Module module;
+  final bool locked;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      elevation: 0,
-      borderRadius: BorderRadius.circular(18),
-      child: InkWell(
+    final cardColor = locked ? const Color(0xFFECEDF1) : Colors.white;
+    return Opacity(
+      opacity: locked ? 0.55 : 1,
+      child: Material(
+        color: cardColor,
+        elevation: 0,
         borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
-        child: Ink(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x14000000),
-                blurRadius: 16,
-                offset: Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 16, 10, 16),
-            child: Row(
-              children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: module.tint,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
-                    module.icon,
-                    color: const Color(0xFF1F2430),
-                    size: 26,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        module.title,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          height: 1.25,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.15,
-                          color: Color(0xFF1A1D26),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        module.subtitle,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          height: 1.3,
-                          color: Color(0xFF8E95A3),
-                          fontWeight: FontWeight.w400,
-                        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Ink(
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: locked
+                  ? const []
+                  : const [
+                      BoxShadow(
+                        color: Color(0x14000000),
+                        blurRadius: 16,
+                        offset: Offset(0, 6),
                       ),
                     ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 16, 10, 16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      color: locked ? const Color(0xFFDADCE2) : module.tint,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      module.icon,
+                      color: const Color(0xFF1F2430),
+                      size: 26,
+                    ),
                   ),
-                ),
-                const Icon(
-                  Icons.chevron_right,
-                  color: Color(0xFFB0B6C0),
-                  size: 22,
-                ),
-              ],
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          module.title,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            height: 1.25,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.15,
+                            color: Color(0xFF1A1D26),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          locked
+                              ? 'You have no access to this'
+                              : module.subtitle,
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.3,
+                            color: locked
+                                ? const Color(0xFFB3261E)
+                                : const Color(0xFF8E95A3),
+                            fontWeight: locked
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    locked ? Icons.lock_outline : Icons.chevron_right,
+                    color: const Color(0xFFB0B6C0),
+                    size: 22,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -332,6 +364,7 @@ class _Module {
     required this.subtitle,
     required this.icon,
     required this.tint,
+    required this.features,
     required this.page,
   });
 
@@ -339,5 +372,6 @@ class _Module {
   final String subtitle;
   final IconData icon;
   final Color tint;
+  final Set<Feature> features;
   final Widget page;
 }

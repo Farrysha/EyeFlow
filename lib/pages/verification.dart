@@ -7,6 +7,6 @@ class VerificationPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const PlaceholderPage(title: 'VERIFICATION & BATCH TRACKING');
+    return const PlaceholderPage(title: 'PRODUCTION VERIFICATION');
   }
 }
