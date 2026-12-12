@@ -8,6 +8,7 @@ import 'production.dart';
 import 'reports.dart';
 import 'verification.dart';
 import 'tracking.dart';
+import 'bom.dart';
 
 class HomeDashboardPage extends StatelessWidget {
   const HomeDashboardPage({super.key});
@@ -44,6 +45,14 @@ class HomeDashboardPage extends StatelessWidget {
       tint: Color(0xFFDFF3F5),
       features: {Feature.batchTracking},
       page: BatchTrackingPage(),
+    ),
+    _Module(
+      title: 'BILLS OF MATERIALS',
+      subtitle: 'Set up recipes & calculate raw material needs.',
+      icon: Icons.list_alt_outlined,
+      tint: Color(0xFFFFE9E5),
+      features: {Feature.bom},
+      page: BomPage(),
     ),
     _Module(
       title: 'REPORT, COSTING & AI ASSISTANT',
