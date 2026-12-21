@@ -2,23 +2,22 @@
 //
 // One page with three tabs: Costing, Wastage, Inventory.
 //
-// There is no database yet, so the page does NOT hold any hardcoded numbers
-// itself. It asks a ReportsRepository for data:
+// The page does NOT hold any hardcoded numbers itself. It asks a
+// ReportsRepository for data:
 //
-//   ReportsPage ──asks──▶ ReportsRepository ──▶ EmptyReportsRepository (now)
-//                                           └─▶ SupabaseReportsRepository (later)
+//   ReportsPage ──asks──▶ ReportsRepository ──▶ SupabaseReportsRepository (default)
+//                                           ├─▶ MockReportsRepository (sample numbers)
+//                                           └─▶ EmptyReportsRepository (no data)
 //
-// For now the page shows NO data (zeros and "No data" notes). To preview the
-// layout with sample numbers, use:  ReportsPage(repository: const MockReportsRepository())
-//
-// When the database is ready, write a class that `implements ReportsRepository`
-// and pass it in:  ReportsPage(repository: SupabaseReportsRepository())
-// The page itself does not need to change.
+// To preview the layout with sample numbers, use:
+//   ReportsPage(repository: const MockReportsRepository())
 //
 // Open it from the Home Dashboard with:
 //   Navigator.push(context, MaterialPageRoute(builder: (_) => const ReportsPage()));
 
 import 'package:flutter/material.dart';
+
+import '../data/supabase_reports_repository.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Colours (private to this file)
@@ -87,6 +86,12 @@ class WastageReason {
   final double percent;
 }
 
+class StageWastage {
+  const StageWastage(this.stage, this.qty);
+  final String stage;
+  final int qty; // units wasted
+}
+
 class WastedIngredient {
   const WastedIngredient(this.name, this.qty, this.unit, this.cost);
   final String name;
@@ -102,7 +107,9 @@ class WastageReport {
     required this.batches,
     required this.reasons,
     required this.topIngredients,
+    this.stages = const [],
   });
+  final List<StageWastage> stages;
   final double ratePercent;
   final double wasteCost; // RM
   final List<BatchWastage> batches;
@@ -148,11 +155,8 @@ abstract class ReportsRepository {
   Future<InventoryReport> fetchInventory();
 }
 
-/// Fake data so the page works without a database.
-/// Later, replace with a SupabaseReportsRepository, e.g.
-///  • costing   → verified PRODUCTION_LOG × INGREDIENT_BATCH unit costs
-///  • wastage   → PRODUCTION_LOG.qty_wasted grouped by batch / reason
-///  • inventory → INGREDIENT stock levels vs minimum level
+/// Sample data for previewing the layout without a database.
+/// The real data comes from SupabaseReportsRepository.
 class MockReportsRepository implements ReportsRepository {
   const MockReportsRepository();
 
@@ -225,7 +229,7 @@ class MockReportsRepository implements ReportsRepository {
   }
 }
 
-/// Returns no data at all. This is the default until the database exists.
+/// Returns no data at all (useful for tests).
 class EmptyReportsRepository implements ReportsRepository {
   const EmptyReportsRepository();
 
@@ -274,7 +278,7 @@ enum ReportTab { costing, wastage, inventory }
 class ReportsPage extends StatefulWidget {
   const ReportsPage({super.key, this.repository, this.onAskAi});
 
-  /// Where the data comes from. Defaults to empty (no data yet).
+  /// Where the data comes from. Defaults to Supabase.
   final ReportsRepository? repository;
 
   /// Called when "ASK AI ASSISTANT" is tapped (e.g. open the chatbot page).
@@ -286,7 +290,7 @@ class ReportsPage extends StatefulWidget {
 
 class _ReportsPageState extends State<ReportsPage> {
   late final ReportsRepository _repo =
-      widget.repository ?? const EmptyReportsRepository();
+      widget.repository ?? SupabaseReportsRepository();
 
   ReportTab _tab = ReportTab.costing;
 
@@ -526,6 +530,28 @@ class _WastageView extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         _SectionBox(
+          title: 'Wastage by stage',
+          child: Column(
+            children: [
+              if (report.stages.isEmpty) const _EmptyNote(),
+              for (final st in report.stages)
+                _BarRow(
+                  label: st.stage,
+                  labelWidth: 84,
+                  value: '${_int(st.qty)} units',
+                  valueWidth: 70,
+                  fraction:
+                  st.qty /
+                      report.stages
+                          .map((e) => e.qty)
+                          .reduce((a, b) => a > b ? a : b),
+                  highlight: st == report.stages.first,
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        _SectionBox(
           title: 'Wastage by reason',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -561,13 +587,13 @@ class _WastageView extends StatelessWidget {
                                   width: 11,
                                   height: 11,
                                   color:
-                                      _reasonColors[i % _reasonColors.length],
+                                  _reasonColors[i % _reasonColors.length],
                                 ),
                                 const SizedBox(width: 8),
                                 Flexible(
                                   child: Text(
                                     '${report.reasons[i].name} '
-                                    '${_num(report.reasons[i].percent)}%',
+                                        '${_num(report.reasons[i].percent)}%',
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 12,
@@ -662,27 +688,27 @@ class _InventoryViewState extends State<_InventoryView> {
           title: 'Inventory report',
           child: items.isEmpty
               ? _EmptyNote(
-                  message: widget.report.items.isEmpty
-                      ? 'No inventory data yet.'
-                      : 'No items found.',
-                )
+            message: widget.report.items.isEmpty
+                ? 'No inventory data yet.'
+                : 'No items found.',
+          )
               : _ReportTable(
-                  columns: const [
-                    _Col('Item', flex: 4),
-                    _Col('Stock', flex: 3),
-                    _Col('Min', flex: 3),
-                    _Col('Status', flex: 4),
-                  ],
-                  rows: [
-                    for (final i in items)
-                      [
-                        _cell(i.name),
-                        _cell('${_num(i.stock)} ${i.unit}'),
-                        _cell('${_num(i.min)} ${i.unit}'),
-                        _StatusBadge(status: i.status),
-                      ],
-                  ],
-                ),
+            columns: const [
+              _Col('Item', flex: 4),
+              _Col('Stock', flex: 3),
+              _Col('Min', flex: 3),
+              _Col('Status', flex: 4),
+            ],
+            rows: [
+              for (final i in items)
+                [
+                  _cell(i.name),
+                  _cell('${_num(i.stock)} ${i.unit}'),
+                  _cell('${_num(i.min)} ${i.unit}'),
+                  _StatusBadge(status: i.status),
+                ],
+            ],
+          ),
         ),
       ],
     );
@@ -1029,7 +1055,10 @@ class _BarRow extends StatelessWidget {
 }
 
 class _EmptyNote extends StatelessWidget {
-  const _EmptyNote({this.message = 'No data available yet.'});
+  const _EmptyNote({
+    this.message =
+    'No verified production records found for the selected period.',
+  });
   final String message;
 
   @override

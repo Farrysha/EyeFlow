@@ -1,0 +1,274 @@
+// Production tracking data (FR-02) with an offline queue (FR-07).
+//
+// • Products, ingredients and recipes come from Supabase and are cached on the
+//   phone, so the form still works without internet.
+// • Submitting calls the `submit_production` database function. If the phone
+//   is offline, the record is kept in a local queue and sent automatically
+//   (retried every 20 s while the Production page is open, or "Sync now").
+//
+// Tables/functions used are created by
+// supabase/migrations/20261221000000_production_and_reports.sql
+
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../models/models.dart';
+
+/// One production record as entered on the Production page.
+class ProductionSubmission {
+  ProductionSubmission({
+    String? id,
+    required this.batchNo,
+    required this.productId,
+    required this.stage,
+    required this.outputQty,
+    required this.wastedQty,
+    this.wastageReason,
+    required this.ingredients,
+    DateTime? recordedAt,
+  }) : id = id ?? newUuid(),
+       recordedAt = recordedAt ?? DateTime.now();
+
+  final String id;
+  final String batchNo;
+  final String productId;
+  final String stage;
+  final int outputQty;
+  final int wastedQty;
+  final String? wastageReason;
+
+  /// ingredientId -> quantity used
+  final Map<String, double> ingredients;
+  final DateTime recordedAt;
+
+  Map<String, dynamic> toPayload() => {
+    'log': {
+      'prod_log_id': id,
+      'batch_no': batchNo,
+      'product_id': productId,
+      'stage_name': stage,
+      'qty_produced': outputQty,
+      'qty_wasted': wastedQty,
+      'wastage_reason': wastageReason,
+      'logged_at': recordedAt.toUtc().toIso8601String(),
+    },
+    'ingredients': [
+      for (final e in ingredients.entries)
+        {'ingredient_id': e.key, 'qty_used': e.value},
+    ],
+  };
+
+  factory ProductionSubmission.fromPayload(Map<String, dynamic> p) {
+    final log = p['log'] as Map<String, dynamic>;
+    return ProductionSubmission(
+      id: log['prod_log_id'],
+      batchNo: log['batch_no'],
+      productId: log['product_id'].toString(),
+      stage: log['stage_name'],
+      outputQty: log['qty_produced'],
+      wastedQty: log['qty_wasted'] ?? 0,
+      wastageReason: log['wastage_reason'],
+      recordedAt: DateTime.parse(log['logged_at']).toLocal(),
+      ingredients: {
+        for (final i in (p['ingredients'] as List))
+          i['ingredient_id'].toString(): (i['qty_used'] as num).toDouble(),
+      },
+    );
+  }
+}
+
+enum SubmitOutcome { saved, queued }
+
+class ProductionRepository {
+  ProductionRepository({SupabaseClient? client})
+    : _db = client ?? Supabase.instance.client;
+
+  final SupabaseClient _db;
+
+  static const _queueKey = 'production_queue_v1';
+  static const _productsKey = 'cache_products_v1';
+  static const _ingredientsKey = 'cache_ingredients_v1';
+  static const _bomKey = 'cache_bom_v1';
+
+  // ── master data (online first, cached copy when offline) ───────────────────
+  Future<List<Product>> loadProducts() async {
+    final rows = await _cached(
+      _productsKey,
+      () => _db.from('products').select().order('product_name'),
+    );
+    return rows.map((e) => Product.fromMap(e)).toList();
+  }
+
+  Future<List<Ingredient>> loadIngredients() async {
+    final rows = await _cached(
+      _ingredientsKey,
+      () => _db.from('ingredients').select().order('name'),
+    );
+    return rows.map((e) => Ingredient.fromMap(e)).toList();
+  }
+
+  /// Recipe lines for every product (cached together so offline works for any
+  /// product). Returns productId -> lines.
+  Future<Map<String, List<BomLine>>> loadBom() async {
+    final rows = await _cached(
+      _bomKey,
+      () => _db
+          .from('bom_recipe')
+          .select(
+            'product_id, ingredient_id, stage_name, qty_required_per_unit',
+          ),
+    );
+    final result = <String, List<BomLine>>{};
+    for (final r in rows) {
+      result
+          .putIfAbsent(r['product_id'].toString(), () => [])
+          .add(BomLine.fromMap(r));
+    }
+    return result;
+  }
+
+  Future<List<Map<String, dynamic>>> _cached(
+    String key,
+    Future<List<dynamic>> Function() fetch,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      final rows = (await fetch()).cast<Map<String, dynamic>>();
+      await prefs.setString(key, jsonEncode(rows));
+      return rows;
+    } on PostgrestException {
+      rethrow; // server said no – a cached copy would hide the real problem
+    } catch (_) {
+      final cached = prefs.getString(key);
+      if (cached == null) rethrow;
+      return (jsonDecode(cached) as List).cast<Map<String, dynamic>>();
+    }
+  }
+
+  // ── submit + offline queue ─────────────────────────────────────────────────
+  /// Saves the record. Returns [SubmitOutcome.queued] when there is no
+  /// connection (the record is stored on the phone and sent later).
+  /// Throws [PostgrestException] when the server rejects the record.
+  Future<SubmitOutcome> submit(ProductionSubmission s) async {
+    try {
+      await _send(s.toPayload());
+      return SubmitOutcome.saved;
+    } on PostgrestException {
+      rethrow;
+    } catch (_) {
+      await _enqueue(s.toPayload());
+      return SubmitOutcome.queued;
+    }
+  }
+
+  Future<void> _send(Map<String, dynamic> payload) =>
+      _db.rpc('submit_production', params: {'payload': payload});
+
+  Future<List<Map<String, dynamic>>> _readQueue() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_queueKey);
+    if (raw == null) return [];
+    return (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+  }
+
+  Future<void> _writeQueue(List<Map<String, dynamic>> q) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_queueKey, jsonEncode(q));
+  }
+
+  Future<void> _enqueue(Map<String, dynamic> payload) async {
+    final q = await _readQueue();
+    q.add(payload);
+    await _writeQueue(q);
+  }
+
+  /// Sends queued records oldest first (FR-07). Stops at the first
+  /// connection problem and keeps the rest for next time.
+  /// A record the server rejects (e.g. a conflict) is NOT deleted: it stays on
+  /// the phone, flagged for review, and is skipped by later syncs.
+  Future<SyncResult> syncQueue() async {
+    final q = await _readQueue();
+    var sent = 0, newlyFlagged = 0;
+    for (var i = 0; i < q.length;) {
+      if (q[i]['flagged'] == true) {
+        i++;
+        continue;
+      }
+      try {
+        await _send(_payloadOf(q[i]));
+        sent++;
+        q.removeAt(i);
+      } on PostgrestException catch (e) {
+        q[i] = {...q[i], 'flagged': true, 'error': e.message};
+        newlyFlagged++;
+        i++;
+      } catch (_) {
+        break; // still offline
+      }
+      await _writeQueue(q);
+    }
+    return SyncResult(
+      sent: sent,
+      newlyFlagged: newlyFlagged,
+      waiting: q.where((e) => e['flagged'] != true).length,
+      flagged: q.where((e) => e['flagged'] == true).length,
+    );
+  }
+
+  /// Queue entries carry 'flagged'/'error' next to the payload keys.
+  Map<String, dynamic> _payloadOf(Map<String, dynamic> e) => {
+    'log': e['log'],
+    'ingredients': e['ingredients'],
+  };
+
+  /// Records flagged for review, with the server's error message.
+  Future<List<(ProductionSubmission, String)>> flaggedRecords() async => [
+    for (final e in await _readQueue())
+      if (e['flagged'] == true)
+        (ProductionSubmission.fromPayload(e), e['error']?.toString() ?? ''),
+  ];
+
+  /// Removes one flagged record from the phone (after the user reviewed it).
+  Future<void> discardFlagged(String id) async {
+    final q = await _readQueue();
+    q.removeWhere((e) => e['flagged'] == true && e['log']['prod_log_id'] == id);
+    await _writeQueue(q);
+  }
+
+  /// e.g. PRD-20261221-4F7Q. Made on the phone so it also works offline.
+  static String newBatchNo([DateTime? now]) {
+    final d = now ?? DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rnd = Random.secure();
+    final suffix = List.generate(4, (_) => chars[rnd.nextInt(chars.length)]);
+    return 'PRD-${d.year}${two(d.month)}${two(d.day)}-${suffix.join()}';
+  }
+}
+
+class SyncResult {
+  const SyncResult({
+    required this.sent,
+    required this.newlyFlagged,
+    required this.waiting,
+    required this.flagged,
+  });
+
+  /// sent now / rejected now / still waiting for a connection / need review
+  final int sent, newlyFlagged, waiting, flagged;
+}
+
+/// Random (version 4) UUID, so a record keeps the same id while queued and a
+/// re-send can never create a duplicate.
+String newUuid() {
+  final rnd = Random.secure();
+  final b = List<int>.generate(16, (_) => rnd.nextInt(256));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
+      '${h.substring(16, 20)}-${h.substring(20)}';
+}
