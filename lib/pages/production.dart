@@ -3,8 +3,13 @@
 // One page of the app. Open it from the Home Dashboard with:
 //   Navigator.push(context, MaterialPageRoute(builder: (_) => const ProductionPage()));
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import '../data/production_repository.dart';
+import '../models/models.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Theme / constants
@@ -23,41 +28,47 @@ class AppColors {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Data (replace with Supabase / Provider data later – see FR-02, FR-05)
+// Data – products, ingredients and recipes come from Supabase through
+// ProductionRepository (cached on the phone for offline use, FR-07).
 // ─────────────────────────────────────────────────────────────────────────────
-const _products = [
-  'Cheese Puffs',
-  'Corn Curls',
-  'Potato Sticks',
-  'Spicy Rings',
-];
 
+// Kept in sync with the BOM page so recipe stages and production stages match.
 const _stages = ['Prep', 'Mixing', 'Baking', 'Cooling', 'Packed'];
 
-// Ingredient master list that can be added with "+ Add Ingredients".
-const _ingredientMaster = [
-  'Wheat Flour',
-  'Sugar',
-  'Butter',
-  'Corn Grits',
-  'Palm Oil',
-  'Salt',
-  'Seasoning Powder',
+const _wastageReasons = [
+  'Overbaked',
+  'Underbaked',
+  'Spillage',
+  'Expired',
+  'Rejected (QC)',
+  'Machine fault',
+  'Other',
 ];
 
 class IngredientEntry {
-  IngredientEntry({required this.name, required double qty, this.unit = 'kg'})
-    : controller = TextEditingController(text: _fmt(qty));
+  IngredientEntry({required this.ingredient, required double qty, this.perUnit})
+      : controller = TextEditingController(text: _fmt(qty));
 
-  final String name;
-  final String unit;
+  final Ingredient ingredient;
   final TextEditingController controller;
+
+  /// BOM quantity per unit produced, when this row came from the recipe.
+  final double? perUnit;
+
+  /// True once the supervisor changes the quantity by hand, so the BOM
+  /// suggestion stops overwriting it.
+  bool edited = false;
+
+  String get name => ingredient.name;
+  String get unit => ingredient.unit;
 
   double get qty => double.tryParse(controller.text) ?? 0;
   set qty(double v) => controller.text = _fmt(v);
 
-  static String _fmt(double v) =>
-      v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+  static String _fmt(double v) {
+    final r = (v * 100).roundToDouble() / 100;
+    return r == r.roundToDouble() ? r.toInt().toString() : r.toString();
+  }
 
   void dispose() => controller.dispose();
 }
@@ -66,28 +77,59 @@ class IngredientEntry {
 // Page
 // ─────────────────────────────────────────────────────────────────────────────
 class ProductionPage extends StatefulWidget {
-  const ProductionPage({super.key});
+  const ProductionPage({super.key, this.repository});
+
+  /// Where data is loaded from / saved to. Defaults to Supabase.
+  final ProductionRepository? repository;
 
   @override
   State<ProductionPage> createState() => _ProductionPageState();
 }
 
 class _ProductionPageState extends State<ProductionPage> {
-  String? _product;
-  final _batchController = TextEditingController(text: 'PRD-2026-089');
+  late final ProductionRepository _repo =
+      widget.repository ?? ProductionRepository();
+
+  // master data
+  List<Product> _products = [];
+  List<Ingredient> _ingredientMaster = [];
+  Map<String, List<BomLine>> _bom = {};
+  bool _loading = true;
+  String? _loadError;
+
+  // form
+  Product? _product;
+  final _batchController = TextEditingController(
+    text: ProductionRepository.newBatchNo(),
+  );
   int _stage = 0;
-
-  final List<IngredientEntry> _ingredients = [
-    IngredientEntry(name: 'Wheat Flour', qty: 10),
-    IngredientEntry(name: 'Sugar', qty: 2.5),
-    IngredientEntry(name: 'Butter', qty: 5),
-  ];
-
+  final List<IngredientEntry> _ingredients = [];
   final _outputController = TextEditingController();
   final _wastageController = TextEditingController();
+  String? _wastageReason;
+
+  // offline queue (FR-07)
+  int _pendingSync = 0; // waiting for a connection
+  int _flagged = 0; // rejected by the server, kept for review
+  bool _submitting = false;
+  bool _syncing = false;
+  Timer? _retryTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _outputController.addListener(_applyBomSuggestion);
+    _loadMasterData();
+    // While records are waiting, retry every 20 s so they reach Supabase
+    // soon after the connection returns (NFR-03: within 30 s).
+    _retryTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (_pendingSync > 0 && !_syncing) _syncQueue(silent: true);
+    });
+  }
 
   @override
   void dispose() {
+    _retryTimer?.cancel();
     _batchController.dispose();
     _outputController.dispose();
     _wastageController.dispose();
@@ -97,13 +139,184 @@ class _ProductionPageState extends State<ProductionPage> {
     super.dispose();
   }
 
+  Future<void> _loadMasterData() async {
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    try {
+      final products = await _repo.loadProducts();
+      final ingredients = await _repo.loadIngredients();
+      final bom = await _repo.loadBom();
+      if (!mounted) return;
+      setState(() {
+        _products = products;
+        _ingredientMaster = ingredients;
+        _bom = bom;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+            () => _loadError = 'Unable to load products. Please check your internet connection and try again.',
+      );
+    }
+    if (!mounted) return;
+    setState(() => _loading = false);
+    await _syncQueue(silent: true);
+  }
+
+  Future<void> _syncQueue({bool silent = false}) async {
+    if (_syncing) return;
+    setState(() => _syncing = true);
+    final r = await _repo.syncQueue();
+    if (!mounted) return;
+    setState(() {
+      _syncing = false;
+      _pendingSync = r.waiting;
+      _flagged = r.flagged;
+    });
+    if (r.newlyFlagged > 0) {
+      _toast(
+        'Some records could not be synchronised. They remain saved on this device.',
+      );
+    } else if (r.sent > 0) {
+      _toast('${r.sent} offline record(s) synchronised.', success: true);
+    } else if (!silent && r.waiting > 0) {
+      _toast('Still offline. Records will sync when the connection returns.');
+    }
+  }
+
+  Future<void> _reviewFlagged() async {
+    final records = await _repo.flaggedRecords();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Records that need review',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textDark,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'The server did not accept these records. They are still '
+                    'saved on this device. Check the details, then discard the '
+                    'record and enter it again if needed.',
+                style: TextStyle(fontSize: 12, color: AppColors.textGrey),
+              ),
+              const SizedBox(height: 8),
+              for (final (rec, error) in records)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '${rec.batchNo} · ${_productName(rec.productId)}',
+                  ),
+                  subtitle: Text(
+                    'Output ${rec.outputQty}, wasted ${rec.wastedQty}\n$error',
+                  ),
+                  isThreeLine: true,
+                  trailing: TextButton(
+                    onPressed: () async {
+                      await _repo.discardFlagged(rec.id);
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+                    child: const Text('Discard'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    final left = await _repo.flaggedRecords();
+    if (mounted) setState(() => _flagged = left.length);
+  }
+
+  String _productName(String id) {
+    for (final p in _products) {
+      if (p.id == id) return p.name;
+    }
+    return 'Unknown product';
+  }
+
+  Ingredient? _ingredientById(String? id) {
+    for (final i in _ingredientMaster) {
+      if (i.id == id) return i;
+    }
+    return null;
+  }
+
   // ── actions ────────────────────────────────────────────────────────────────
+  /// Selecting a product pre-fills the ingredients from its BOM recipe
+  /// (FR-02/FR-05). Quantities are BOM qty per unit × output quantity, and
+  /// the supervisor then confirms or adjusts them.
+  void _selectProduct(Product? p) {
+    if (p != null && (_bom[p.id] ?? const []).isEmpty) {
+      _toast(_noRecipeMessage);
+    }
+    setState(() {
+      _product = p;
+      for (final i in _ingredients) {
+        i.dispose();
+      }
+      _ingredients.clear();
+      if (p == null) return;
+      final totals = <String, double>{};
+      for (final line in _bom[p.id] ?? const <BomLine>[]) {
+        if (line.ingredientId == null) continue;
+        totals.update(
+          line.ingredientId!,
+              (v) => v + line.qtyPerUnit,
+          ifAbsent: () => line.qtyPerUnit,
+        );
+      }
+      for (final e in totals.entries) {
+        final ing = _ingredientById(e.key);
+        if (ing != null) {
+          _ingredients.add(
+            IngredientEntry(ingredient: ing, qty: e.value, perUnit: e.value),
+          );
+        }
+      }
+      _applyBomSuggestion(rebuild: false);
+    });
+  }
+
+  static const _noRecipeMessage =
+      'No recipe found for this product. Please configure the Bill of Materials first.';
+
+  /// Re-scales untouched BOM rows whenever the output quantity changes.
+  void _applyBomSuggestion({bool rebuild = true}) {
+    final output = int.tryParse(_outputController.text.trim()) ?? 0;
+    for (final i in _ingredients) {
+      if (i.perUnit == null || i.edited) continue;
+      i.qty = i.perUnit! * (output > 0 ? output : 1);
+    }
+    if (rebuild && mounted) setState(() {});
+  }
+
   void _advanceStage() {
     if (_stage < _stages.length - 1) setState(() => _stage++);
   }
 
   void _changeQty(IngredientEntry item, double delta) {
     setState(() {
+      item.edited = true;
       final next = item.qty + delta;
       item.qty = next < 0 ? 0 : next;
     });
@@ -116,82 +329,157 @@ class _ProductionPageState extends State<ProductionPage> {
 
   Future<void> _addIngredient() async {
     final available = _ingredientMaster
-        .where((n) => !_ingredients.any((i) => i.name == n))
+        .where((m) => !_ingredients.any((i) => i.ingredient.id == m.id))
         .toList();
 
-    final picked = await showModalBottomSheet<String>(
+    final picked = await showModalBottomSheet<Ingredient>(
       context: context,
       backgroundColor: Colors.white,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Add Ingredient',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textDark,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.7,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Add Ingredient',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textDark,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              if (available.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: Text(
-                    'All ingredients have been added.',
-                    style: TextStyle(color: AppColors.textGrey),
+                const SizedBox(height: 8),
+                if (available.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      _ingredientMaster.isEmpty
+                          ? 'No ingredients found. Add ingredients in Supabase first.'
+                          : 'All ingredients have been added.',
+                      style: const TextStyle(color: AppColors.textGrey),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final ing in available)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(ing.name),
+                            subtitle: Text(ing.unit),
+                            trailing: const Icon(
+                              Icons.add,
+                              color: AppColors.red,
+                            ),
+                            onTap: () => Navigator.pop(ctx, ing),
+                          ),
+                      ],
+                    ),
                   ),
-                )
-              else
-                for (final name in available)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(name),
-                    trailing: const Icon(Icons.add, color: AppColors.red),
-                    onTap: () => Navigator.pop(ctx, name),
-                  ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
 
     if (picked != null) {
-      setState(() => _ingredients.add(IngredientEntry(name: picked, qty: 1)));
+      setState(
+            () => _ingredients.add(IngredientEntry(ingredient: picked, qty: 1)),
+      );
     }
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     FocusScope.of(context).unfocus();
+    if (_submitting) return;
 
-    final output = double.tryParse(_outputController.text.trim()) ?? 0;
+    final outputText = _outputController.text.trim();
+    final output = int.tryParse(outputText) ?? 0;
+    final wasted = int.tryParse(_wastageController.text.trim()) ?? 0;
 
     // Validation rules from SRS FR-02
-    if (_product == null || _outputController.text.trim().isEmpty) {
+    if (_product == null || outputText.isEmpty) {
       _toast('Please complete all required production fields.');
       return;
     }
-    if (output <= 0 || _ingredients.any((i) => i.qty <= 0)) {
-      _toast('Please enter a value greater than zero.');
+    if ((_bom[_product!.id] ?? const []).isEmpty) {
+      _toast(_noRecipeMessage);
       return;
     }
     if (_ingredients.isEmpty) {
       _toast('Please add at least one ingredient.');
       return;
     }
+    if (output <= 0 || _ingredients.any((i) => i.qty <= 0)) {
+      _toast('Please enter a value greater than zero.');
+      return;
+    }
+    if (wasted > 0 && _wastageReason == null) {
+      _toast('Please select a wastage reason.');
+      return;
+    }
 
-    // TODO: save to Supabase with status "Pending" (queue locally if offline – FR-07)
-    _toast(
-      'Production record ${_batchController.text} submitted. Status: Pending.',
-      success: true,
+    final record = ProductionSubmission(
+      batchNo: _batchController.text,
+      productId: _product!.id,
+      stage: _stages[_stage],
+      outputQty: output,
+      wastedQty: wasted,
+      wastageReason: wasted > 0 ? _wastageReason : null,
+      ingredients: {for (final i in _ingredients) i.ingredient.id: i.qty},
     );
+
+    setState(() => _submitting = true);
+    try {
+      final outcome = await _repo.submit(record);
+      if (!mounted) return;
+      if (outcome == SubmitOutcome.saved) {
+        _toast(
+          'Production record ${record.batchNo} submitted. Status: Pending.',
+          success: true,
+        );
+      } else {
+        _toast(
+          'Saved on this device. The record will sync automatically when the connection returns.',
+          success: true,
+        );
+      }
+      _resetForm();
+      if (outcome == SubmitOutcome.saved) {
+        await _syncQueue(silent: true); // we're online – send anything queued
+      } else {
+        setState(() => _pendingSync++);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      _toast('Unable to save production record. Please try again.');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  void _resetForm() {
+    setState(() {
+      _selectProduct(null);
+      _batchController.text = ProductionRepository.newBatchNo();
+      _stage = 0;
+      _outputController.clear();
+      _wastageController.clear();
+      _wastageReason = null;
+    });
   }
 
   void _toast(String message, {bool success = false}) {
@@ -225,6 +513,19 @@ class _ProductionPageState extends State<ProductionPage> {
                     _titleRow(context),
                     const Divider(height: 1, color: AppColors.cardBorder),
                     const SizedBox(height: 14),
+                    if (_pendingSync > 0 || _flagged > 0) ...[
+                      _syncBanner(),
+                      const SizedBox(height: 14),
+                    ],
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 14),
+                        child: LinearProgressIndicator(color: AppColors.red),
+                      ),
+                    if (_loadError != null) ...[
+                      _loadErrorCard(),
+                      const SizedBox(height: 14),
+                    ],
                     _batchDetailCard(),
                     const SizedBox(height: 14),
                     _productionStageCard(),
@@ -257,6 +558,83 @@ class _ProductionPageState extends State<ProductionPage> {
     );
   }
 
+  Widget _syncBanner() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF7E0),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFF0D58A)),
+      ),
+      child: Column(
+        children: [
+          if (_pendingSync > 0)
+            Row(
+              children: [
+                const Icon(Icons.cloud_off, size: 20, color: Color(0xFF9A6B00)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Offline mode: $_pendingSync record(s) pending sync.',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textDark,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _syncing ? null : () => _syncQueue(),
+                  child: Text(_syncing ? 'Syncing...' : 'Sync now'),
+                ),
+              ],
+            ),
+          if (_flagged > 0)
+            Row(
+              children: [
+                const Icon(Icons.error_outline, size: 20, color: AppColors.red),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '$_flagged record(s) could not be synchronised and need review.',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textDark,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _reviewFlagged,
+                  child: const Text('Review'),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _loadErrorCard() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: AppColors.redSoft,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.redBorder),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _loadError!,
+              style: const TextStyle(fontSize: 12, color: AppColors.red),
+            ),
+          ),
+          TextButton(onPressed: _loadMasterData, child: const Text('Retry')),
+        ],
+      ),
+    );
+  }
+
   // ── Batch Detail ───────────────────────────────────────────────────────────
   Widget _batchDetailCard() {
     return _SectionCard(
@@ -273,7 +651,7 @@ class _ProductionPageState extends State<ProductionPage> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: _fieldDecoration(),
                 child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
+                  child: DropdownButton<Product>(
                     isExpanded: true,
                     value: _product,
                     hint: const Text(
@@ -291,9 +669,12 @@ class _ProductionPageState extends State<ProductionPage> {
                     ),
                     items: [
                       for (final p in _products)
-                        DropdownMenuItem(value: p, child: Text(p)),
+                        DropdownMenuItem(
+                          value: p,
+                          child: Text(p.name, overflow: TextOverflow.ellipsis),
+                        ),
                     ],
-                    onChanged: (v) => setState(() => _product = v),
+                    onChanged: _selectProduct,
                   ),
                 ),
               ),
@@ -352,7 +733,7 @@ class _ProductionPageState extends State<ProductionPage> {
                 onMinus: () => _changeQty(item, -0.5),
                 onPlus: () => _changeQty(item, 0.5),
                 onRemove: () => _removeIngredient(item),
-                onChanged: () => setState(() {}),
+                onChanged: () => setState(() => item.edited = true),
               ),
             ),
           const SizedBox(height: 2),
@@ -366,27 +747,66 @@ class _ProductionPageState extends State<ProductionPage> {
   Widget _outputWastageCard() {
     return _SectionCard(
       title: 'Output & Wastage',
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
         children: [
-          Expanded(
-            child: _LabeledField(
-              label: 'Output Quantity',
-              child: _FilledTextField(
-                controller: _outputController,
-                hint: 'e.g. 120 units',
-                keyboardType: TextInputType.number,
-                formatters: [FilteringTextInputFormatter.digitsOnly],
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _LabeledField(
+                  label: 'Output Quantity',
+                  child: _FilledTextField(
+                    controller: _outputController,
+                    hint: 'e.g. 120 units',
+                    keyboardType: TextInputType.number,
+                    formatters: [FilteringTextInputFormatter.digitsOnly],
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _LabeledField(
+                  label: 'Wastage Quantity',
+                  child: _FilledTextField(
+                    controller: _wastageController,
+                    hint: 'e.g. 5 units',
+                    keyboardType: TextInputType.number,
+                    formatters: [FilteringTextInputFormatter.digitsOnly],
+                  ),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: _LabeledField(
-              label: 'Wastage / Reason',
-              child: _FilledTextField(
-                controller: _wastageController,
-                hint: 'Input',
+          const SizedBox(height: 12),
+          _LabeledField(
+            label: 'Wastage Reason',
+            child: Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: _fieldDecoration(),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: _wastageReason,
+                  hint: const Text(
+                    'Select reason (if any wastage)',
+                    style: TextStyle(fontSize: 13, color: AppColors.textGrey),
+                  ),
+                  icon: const Icon(
+                    Icons.keyboard_arrow_down,
+                    size: 20,
+                    color: AppColors.textDark,
+                  ),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textDark,
+                  ),
+                  items: [
+                    for (final r in _wastageReasons)
+                      DropdownMenuItem(value: r, child: Text(r)),
+                  ],
+                  onChanged: (v) => setState(() => _wastageReason = v),
+                ),
               ),
             ),
           ),
@@ -407,7 +827,7 @@ class _ProductionPageState extends State<ProductionPage> {
           width: double.infinity,
           height: 52,
           child: ElevatedButton(
-            onPressed: _submit,
+            onPressed: _submitting || _loading ? null : _submit,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.red,
               foregroundColor: Colors.white,
@@ -416,9 +836,9 @@ class _ProductionPageState extends State<ProductionPage> {
                 borderRadius: BorderRadius.circular(14),
               ),
             ),
-            child: const Text(
-              'Submit Production Record',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            child: Text(
+              _submitting ? 'Submitting...' : 'Submit Production Record',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
             ),
           ),
         ),
@@ -574,7 +994,7 @@ class _FilledTextField extends StatelessWidget {
         keyboardType: keyboardType,
         inputFormatters: formatters,
         style:
-            textStyle ??
+        textStyle ??
             const TextStyle(fontSize: 13, color: AppColors.textDark),
         decoration: InputDecoration(
           hintText: hint,
@@ -678,18 +1098,18 @@ class _StageStepper extends StatelessWidget {
                           ),
                           child: i < current
                               ? const Icon(
-                                  Icons.check,
-                                  size: 15,
-                                  color: Colors.white,
-                                )
+                            Icons.check,
+                            size: 15,
+                            color: Colors.white,
+                          )
                               : Text(
-                                  '${i + 1}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
+                            '${i + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 4),
                         Text(
