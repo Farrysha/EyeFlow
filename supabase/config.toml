@@ -1,0 +1,8 @@
+# Minimal Supabase CLI config for the scan-invoice Edge Function.
+# Link this folder to the existing project before deploying:
+#   supabase link --project-ref <project-ref>
+
+project_id = "eyeflow"
+
+[functions.scan-invoice]
+verify_jwt = true

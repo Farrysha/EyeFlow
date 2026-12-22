@@ -49,6 +49,10 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>EyeFlow uses the camera to scan supplier invoices.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>EyeFlow uses your photo library to upload supplier invoices.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
