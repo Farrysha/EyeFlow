@@ -128,9 +128,10 @@ class InventoryItem {
   final double min;
   final String unit;
 
-  /// OK at or above minimum, LOW below it, CRITICAL when under 75% of it.
+  /// Matches the Inventory page: OK at or above 90% of the minimum (par
+  /// level) or when no minimum is set, LOW below that, CRITICAL under 75%.
   StockStatus get status {
-    if (stock >= min) return StockStatus.ok;
+    if (min <= 0 || stock >= min * 0.9) return StockStatus.ok;
     if (stock < min * 0.75) return StockStatus.critical;
     return StockStatus.low;
   }

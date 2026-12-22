@@ -12,6 +12,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -30,7 +31,7 @@ class ProductionSubmission {
     required this.ingredients,
     DateTime? recordedAt,
   }) : id = id ?? newUuid(),
-       recordedAt = recordedAt ?? DateTime.now();
+        recordedAt = recordedAt ?? DateTime.now();
 
   final String id;
   final String batchNo;
@@ -83,10 +84,13 @@ class ProductionSubmission {
 enum SubmitOutcome { saved, queued }
 
 class ProductionRepository {
-  ProductionRepository({SupabaseClient? client})
-    : _db = client ?? Supabase.instance.client;
+  ProductionRepository({this.client});
 
-  final SupabaseClient _db;
+  /// Leave null to use the app's Supabase client. It is looked up on first
+  /// use, so tests can subclass this repository without Supabase.
+  final SupabaseClient? client;
+
+  SupabaseClient get _db => client ?? Supabase.instance.client;
 
   static const _queueKey = 'production_queue_v1';
   static const _productsKey = 'cache_products_v1';
@@ -97,7 +101,7 @@ class ProductionRepository {
   Future<List<Product>> loadProducts() async {
     final rows = await _cached(
       _productsKey,
-      () => _db.from('products').select().order('product_name'),
+          () => _db.from('products').select().order('product_name'),
     );
     return rows.map((e) => Product.fromMap(e)).toList();
   }
@@ -105,7 +109,7 @@ class ProductionRepository {
   Future<List<Ingredient>> loadIngredients() async {
     final rows = await _cached(
       _ingredientsKey,
-      () => _db.from('ingredients').select().order('name'),
+          () => _db.from('ingredients').select().order('name'),
     );
     return rows.map((e) => Ingredient.fromMap(e)).toList();
   }
@@ -115,11 +119,11 @@ class ProductionRepository {
   Future<Map<String, List<BomLine>>> loadBom() async {
     final rows = await _cached(
       _bomKey,
-      () => _db
+          () => _db
           .from('bom_recipe')
           .select(
-            'product_id, ingredient_id, stage_name, qty_required_per_unit',
-          ),
+        'product_id, ingredient_id, stage_name, qty_required_per_unit',
+      ),
     );
     final result = <String, List<BomLine>>{};
     for (final r in rows) {
@@ -131,9 +135,9 @@ class ProductionRepository {
   }
 
   Future<List<Map<String, dynamic>>> _cached(
-    String key,
-    Future<List<dynamic>> Function() fetch,
-  ) async {
+      String key,
+      Future<List<dynamic>> Function() fetch,
+      ) async {
     final prefs = await SharedPreferences.getInstance();
     try {
       final rows = (await fetch()).cast<Map<String, dynamic>>();
@@ -154,7 +158,7 @@ class ProductionRepository {
   /// Throws [PostgrestException] when the server rejects the record.
   Future<SubmitOutcome> submit(ProductionSubmission s) async {
     try {
-      await _send(s.toPayload());
+      await send(s.toPayload());
       return SubmitOutcome.saved;
     } on PostgrestException {
       rethrow;
@@ -164,7 +168,10 @@ class ProductionRepository {
     }
   }
 
-  Future<void> _send(Map<String, dynamic> payload) =>
+  /// Sends one record to Supabase. Tests override this to simulate the
+  /// server or a lost connection.
+  @protected
+  Future<void> send(Map<String, dynamic> payload) =>
       _db.rpc('submit_production', params: {'payload': payload});
 
   Future<List<Map<String, dynamic>>> _readQueue() async {
@@ -198,7 +205,7 @@ class ProductionRepository {
         continue;
       }
       try {
-        await _send(_payloadOf(q[i]));
+        await send(_payloadOf(q[i]));
         sent++;
         q.removeAt(i);
       } on PostgrestException catch (e) {

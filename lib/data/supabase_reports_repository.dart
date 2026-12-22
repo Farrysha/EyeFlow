@@ -2,7 +2,7 @@
 //
 //  • Costing   → this month's verified production records × ingredients.current_unit_cost
 //  • Wastage   → this month's verified production records (qty_wasted by batch, stage, reason)
-//  • Inventory → ingredient list (stock comes with FR-04 ingredient batches)
+//  • Inventory → ingredient_batch.qty_remaining per ingredient vs ingredients.par_level
 //
 // Tables/columns are created by
 // supabase/migrations/20261221000000_production_and_reports.sql
@@ -13,7 +13,7 @@ import '../pages/reports.dart';
 
 class SupabaseReportsRepository implements ReportsRepository {
   SupabaseReportsRepository({SupabaseClient? client, this.verifiedOnly = true})
-    : _db = client ?? Supabase.instance.client;
+      : _db = client ?? Supabase.instance.client;
 
   final SupabaseClient _db;
 
@@ -38,29 +38,61 @@ class SupabaseReportsRepository implements ReportsRepository {
   ];
 
   // ── shared loading ─────────────────────────────────────────────────────────
-  Future<List<_Log>> _thisMonthLogs() async {
+  Future<List<dynamic>> _thisMonthRows() async {
     final now = DateTime.now();
     final from = DateTime(now.year, now.month);
     var query = _db
         .from('production_logs')
         .select(
-          'batch_no, stage_name, qty_produced, qty_wasted, wastage_reason, status, logged_at, '
+      'batch_no, stage_name, qty_produced, qty_wasted, wastage_reason, status, logged_at, '
           'products(product_name), '
           'production_ingredients(qty_used, ingredients(name, unit_of_measure, current_unit_cost))',
-        )
+    )
         .gte('logged_at', from.toUtc().toIso8601String())
         .neq('status', 'Rejected');
     if (verifiedOnly) query = query.eq('status', 'Verified');
-    final rows = await query.order('logged_at', ascending: false);
-    return (rows as List).map((r) => _Log.fromMap(r)).toList();
+    return await query.order('logged_at', ascending: false) as List;
   }
 
-  String _periodLabel() => _months[DateTime.now().month - 1];
+  @override
+  Future<CostingReport> fetchCosting() async => buildCosting(
+    await _thisMonthRows(),
+    now: DateTime.now(),
+    verifiedOnly: verifiedOnly,
+  );
+
+  @override
+  Future<WastageReport> fetchWastage() async =>
+      buildWastage(await _thisMonthRows(), verifiedOnly: verifiedOnly);
+
+  @override
+  Future<InventoryReport> fetchInventory() async => buildInventory(
+    await _db
+        .from('ingredient_batch')
+        .select(
+      'ingredient_id, qty_remaining, '
+          'ingredients(name, unit_of_measure, par_level)',
+    ),
+  );
+
+  // ── Calculations (pure, no network – unit tested in test/reports_test.dart)
+  /// Rows as returned by the production_logs query. Rejected records are
+  /// always dropped; with [verifiedOnly], so are Pending ones (FR-06).
+  static List<_Log> _logs(List<dynamic> rows, bool verifiedOnly) => [
+    for (final r in rows)
+      if (r['status'] != 'Rejected' &&
+          (!verifiedOnly || r['status'] == 'Verified'))
+        _Log.fromMap(Map<String, dynamic>.from(r as Map)),
+  ];
 
   // ── Costing ────────────────────────────────────────────────────────────────
-  @override
-  Future<CostingReport> fetchCosting() async {
-    final logs = await _thisMonthLogs();
+  /// Cost of each record = Σ qty_used × current_unit_cost of its ingredients.
+  static CostingReport buildCosting(
+      List<dynamic> rows, {
+        required DateTime now,
+        bool verifiedOnly = true,
+      }) {
+    final logs = _logs(rows, verifiedOnly);
     final byIngredient = <String, double>{};
     final units = <String, int>{};
     final cost = <String, double>{};
@@ -73,7 +105,7 @@ class SupabaseReportsRepository implements ReportsRepository {
       cost.putIfAbsent(l.product, () => 0);
     }
     return CostingReport(
-      periodLabel: _periodLabel(),
+      periodLabel: _months[now.month - 1],
       ingredients: [
         for (final e in byIngredient.entries) IngredientCost(e.key, e.value),
       ],
@@ -85,9 +117,13 @@ class SupabaseReportsRepository implements ReportsRepository {
   }
 
   // ── Wastage ────────────────────────────────────────────────────────────────
-  @override
-  Future<WastageReport> fetchWastage() async {
-    final logs = await _thisMonthLogs();
+  /// Wastage rate = wasted ÷ (produced + wasted). A record's waste cost is its
+  /// ingredient cost × that same share.
+  static WastageReport buildWastage(
+      List<dynamic> rows, {
+        bool verifiedOnly = true,
+      }) {
+    final logs = _logs(rows, verifiedOnly);
     var produced = 0, wasted = 0;
     var wasteCost = 0.0;
     final reasons = <String, int>{};
@@ -104,7 +140,7 @@ class SupabaseReportsRepository implements ReportsRepository {
       stages.update(l.stage, (v) => v + l.wasted, ifAbsent: () => l.wasted);
       reasons.update(
         l.reason ?? 'Unspecified',
-        (v) => v + l.wasted,
+            (v) => v + l.wasted,
         ifAbsent: () => l.wasted,
       );
       for (final i in l.ingredients) {
@@ -143,21 +179,29 @@ class SupabaseReportsRepository implements ReportsRepository {
   }
 
   // ── Inventory ──────────────────────────────────────────────────────────────
-  /// Stock levels come from ingredient batches (INGREDIENT_BATCH.qty_remaining),
-  /// which are created by FR-04 Inventory. That table does not exist yet, so
-  /// only the ingredient count is shown for now.
-  @override
-  Future<InventoryReport> fetchInventory() async {
-    final rows = await _db
-        .from('ingredients')
-        .select('name, unit_of_measure')
-        .order('name');
-    // Items stay empty (shows "No inventory data yet.") rather than showing
-    // every ingredient as 0 in stock.
+  /// Current stock per ingredient = sum of qty_remaining over its lots in
+  /// ingredient_batch (FR-04). Minimum = ingredients.par_level.
+  /// Same numbers as the Inventory page: only ingredients that have at least
+  /// one lot are listed, and "low" means below 90% of par level.
+  static InventoryReport buildInventory(List<dynamic> rows) {
+    final byIngredient = <String, InventoryItem>{};
+    for (final r in rows) {
+      final ing = r['ingredients'] as Map<String, dynamic>?;
+      final id = r['ingredient_id'].toString();
+      final prev = byIngredient[id];
+      byIngredient[id] = InventoryItem(
+        ing?['name'] ?? 'Unknown',
+        (prev?.stock ?? 0) + _d(r['qty_remaining']),
+        _d(ing?['par_level']),
+        ing?['unit_of_measure'] ?? '',
+      );
+    }
+    final items = byIngredient.values.toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     return InventoryReport(
-      totalItems: (rows as List).length,
-      lowStockCount: 0,
-      items: const [],
+      totalItems: items.length,
+      lowStockCount: items.where((i) => i.status != StockStatus.ok).length,
+      items: items,
     );
   }
 }
