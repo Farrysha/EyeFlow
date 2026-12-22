@@ -1,7 +1,10 @@
 // Real data for the Reports page (FR-06), read from Supabase.
 //
-//  • Costing   → this month's verified production records × ingredients.current_unit_cost
-//  • Wastage   → this month's verified production records (qty_wasted by batch, stage, reason)
+//  • Costing   → verified production records in the chosen period/product ×
+//                unit cost of the batch consumed (ingredient_batch.unit_cost,
+//                or ingredients.current_unit_cost if no batch was recorded);
+//                margin against products.selling_price
+//  • Wastage   → the same records (qty_wasted by batch, stage, reason)
 //  • Inventory → ingredient_batch.qty_remaining per ingredient vs ingredients.par_level
 //
 // Tables/columns are created by
@@ -13,7 +16,7 @@ import '../pages/reports.dart';
 
 class SupabaseReportsRepository implements ReportsRepository {
   SupabaseReportsRepository({SupabaseClient? client, this.verifiedOnly = true})
-      : _db = client ?? Supabase.instance.client;
+    : _db = client ?? Supabase.instance.client;
 
   final SupabaseClient _db;
 
@@ -22,57 +25,110 @@ class SupabaseReportsRepository implements ReportsRepository {
   /// Rejected records are always left out.
   final bool verifiedOnly;
 
-  static const _months = [
-    'JAN',
-    'FEB',
-    'MAR',
-    'APR',
-    'MAY',
-    'JUN',
-    'JUL',
-    'AUG',
-    'SEP',
-    'OCT',
-    'NOV',
-    'DEC',
-  ];
-
   // ── shared loading ─────────────────────────────────────────────────────────
-  Future<List<dynamic>> _thisMonthRows() async {
-    final now = DateTime.now();
-    final from = DateTime(now.year, now.month);
+  /// Production records in the filter's date range (and product, if chosen).
+  Future<List<dynamic>> _rows(ReportFilter f) async {
     var query = _db
         .from('production_logs')
         .select(
-      'batch_no, stage_name, qty_produced, qty_wasted, wastage_reason, status, logged_at, '
-          'products(product_name), '
-          'production_ingredients(qty_used, ingredients(name, unit_of_measure, current_unit_cost))',
-    )
-        .gte('logged_at', from.toUtc().toIso8601String())
+          'product_id, batch_no, stage_name, qty_produced, qty_wasted, '
+          'wastage_reason, status, logged_at, '
+          'products(product_name, selling_price), '
+          'production_ingredients(qty_used, '
+          'ingredients(name, unit_of_measure, current_unit_cost), '
+          'ingredient_batch(unit_cost))',
+        )
+        .gte('logged_at', f.from.toUtc().toIso8601String())
+        .lt(
+          'logged_at',
+          DateTime(
+            f.to.year,
+            f.to.month,
+            f.to.day + 1,
+          ).toUtc().toIso8601String(),
+        )
         .neq('status', 'Rejected');
     if (verifiedOnly) query = query.eq('status', 'Verified');
+    if (f.productId != null) query = query.eq('product_id', f.productId!);
     return await query.order('logged_at', ascending: false) as List;
   }
 
   @override
-  Future<CostingReport> fetchCosting() async => buildCosting(
-    await _thisMonthRows(),
-    now: DateTime.now(),
-    verifiedOnly: verifiedOnly,
-  );
+  Future<List<ReportProduct>> fetchProducts() async {
+    final rows = await _db
+        .from('products')
+        .select('product_id, product_name')
+        .order('product_name');
+    return [
+      for (final r in rows as List)
+        ReportProduct(r['product_id'].toString(), r['product_name'] ?? ''),
+    ];
+  }
 
   @override
-  Future<WastageReport> fetchWastage() async =>
-      buildWastage(await _thisMonthRows(), verifiedOnly: verifiedOnly);
+  Future<CostingReport> fetchCosting([ReportFilter? filter]) async {
+    final f = filter ?? ReportFilter.thisMonth();
+    // FR-06 exception: a product without a BOM recipe cannot be costed.
+    if (f.productId != null) {
+      final bom = await _db
+          .from('bom_recipe')
+          .select('product_id')
+          .eq('product_id', f.productId!)
+          .limit(1);
+      if ((bom as List).isEmpty) {
+        return CostingReport(
+          periodLabel: f.label,
+          ingredients: const [],
+          products: const [],
+          noRecipe: true,
+        );
+      }
+    }
+    final report = buildCosting(
+      await _rows(f),
+      now: DateTime.now(),
+      verifiedOnly: verifiedOnly,
+      periodLabel: f.label,
+    );
+    await _storeUnitCosts(report);
+    return report;
+  }
+
+  /// BR-05 / FR-06 post-condition: keep products.calculated_unit_cost up to
+  /// date for reuse. Best effort – the report still shows if this is refused.
+  Future<void> _storeUnitCosts(CostingReport report) async {
+    for (final p in report.products) {
+      if (p.productId == null || p.units == 0) continue;
+      try {
+        await _db
+            .from('products')
+            .update({
+              'calculated_unit_cost': double.parse(
+                p.costPerUnit.toStringAsFixed(4),
+              ),
+            })
+            .eq('product_id', p.productId!);
+      } catch (_) {
+        /* no permission or offline – not needed to show the report */
+      }
+    }
+  }
+
+  @override
+  Future<WastageReport> fetchWastage([ReportFilter? filter]) async =>
+      buildWastage(
+        await _rows(filter ?? ReportFilter.thisMonth()),
+        verifiedOnly: verifiedOnly,
+      );
 
   @override
   Future<InventoryReport> fetchInventory() async => buildInventory(
     await _db
         .from('ingredient_batch')
         .select(
-      'ingredient_id, qty_remaining, '
+          'ingredient_id, qty_remaining, '
           'ingredients(name, unit_of_measure, par_level)',
-    ),
+        ),
   );
 
   // ── Calculations (pure, no network – unit tested in test/reports_test.dart)
@@ -88,15 +144,18 @@ class SupabaseReportsRepository implements ReportsRepository {
   // ── Costing ────────────────────────────────────────────────────────────────
   /// Cost of each record = Σ qty_used × current_unit_cost of its ingredients.
   static CostingReport buildCosting(
-      List<dynamic> rows, {
-        required DateTime now,
-        bool verifiedOnly = true,
-      }) {
+    List<dynamic> rows, {
+    required DateTime now,
+    bool verifiedOnly = true,
+    String? periodLabel,
+  }) {
     final logs = _logs(rows, verifiedOnly);
     final byIngredient = <String, double>{};
     final units = <String, int>{};
     final cost = <String, double>{};
+    final info = <String, _Log>{}; // product name -> a record (id, price)
     for (final l in logs) {
+      info.putIfAbsent(l.product, () => l);
       units.update(l.product, (v) => v + l.output, ifAbsent: () => l.output);
       for (final i in l.ingredients) {
         byIngredient.update(i.name, (v) => v + i.cost, ifAbsent: () => i.cost);
@@ -105,13 +164,19 @@ class SupabaseReportsRepository implements ReportsRepository {
       cost.putIfAbsent(l.product, () => 0);
     }
     return CostingReport(
-      periodLabel: _months[now.month - 1],
+      periodLabel: periodLabel ?? ReportFilter.thisMonth(now).label,
       ingredients: [
         for (final e in byIngredient.entries) IngredientCost(e.key, e.value),
       ],
       products: [
         for (final p in units.keys)
-          ProductCost(name: p, units: units[p]!, totalCost: cost[p] ?? 0),
+          ProductCost(
+            name: p,
+            units: units[p]!,
+            totalCost: cost[p] ?? 0,
+            sellingPrice: info[p]?.sellingPrice,
+            productId: info[p]?.productId,
+          ),
       ]..sort((a, b) => b.totalCost.compareTo(a.totalCost)),
     );
   }
@@ -120,9 +185,9 @@ class SupabaseReportsRepository implements ReportsRepository {
   /// Wastage rate = wasted ÷ (produced + wasted). A record's waste cost is its
   /// ingredient cost × that same share.
   static WastageReport buildWastage(
-      List<dynamic> rows, {
-        bool verifiedOnly = true,
-      }) {
+    List<dynamic> rows, {
+    bool verifiedOnly = true,
+  }) {
     final logs = _logs(rows, verifiedOnly);
     var produced = 0, wasted = 0;
     var wasteCost = 0.0;
@@ -140,7 +205,7 @@ class SupabaseReportsRepository implements ReportsRepository {
       stages.update(l.stage, (v) => v + l.wasted, ifAbsent: () => l.wasted);
       reasons.update(
         l.reason ?? 'Unspecified',
-            (v) => v + l.wasted,
+        (v) => v + l.wasted,
         ifAbsent: () => l.wasted,
       );
       for (final i in l.ingredients) {
@@ -226,6 +291,8 @@ class _UsedIngredient {
 class _Log {
   _Log({
     required this.batchNo,
+    this.productId,
+    this.sellingPrice,
     required this.stage,
     required this.product,
     required this.output,
@@ -235,6 +302,8 @@ class _Log {
   });
 
   final String batchNo, product, stage;
+  final String? productId;
+  final double? sellingPrice;
   final int output, wasted;
   final String? reason;
   final List<_UsedIngredient> ingredients;
@@ -247,6 +316,8 @@ class _Log {
     final product = m['products'] as Map<String, dynamic>?;
     return _Log(
       batchNo: m['batch_no'] ?? '',
+      productId: m['product_id']?.toString(),
+      sellingPrice: (product?['selling_price'] as num?)?.toDouble(),
       stage: m['stage_name'] ?? '',
       product: product?['product_name'] ?? 'Unknown product',
       output: (m['qty_produced'] as num?)?.toInt() ?? 0,
@@ -258,7 +329,10 @@ class _Log {
             pi['ingredients']?['name'] ?? 'Unknown',
             pi['ingredients']?['unit_of_measure'] ?? '',
             _d(pi['qty_used']),
-            _d(pi['ingredients']?['current_unit_cost']),
+            // Cost of the batch actually consumed (FR-06); falls back to the
+            // ingredient's current cost when no batch was recorded.
+            (pi['ingredient_batch']?['unit_cost'] as num?)?.toDouble() ??
+                _d(pi['ingredients']?['current_unit_cost']),
           ),
       ],
     );

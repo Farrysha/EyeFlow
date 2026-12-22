@@ -16,7 +16,8 @@ const sampleBatches = <String, Map<String, String>>{
   },
 };
 
-String assistantPrompt() => '''
+String assistantPrompt() =>
+    '''
 You are the EyeFlow assistant for a bakery. Answer in short plain text, no Markdown.
 Use only the data below. If it does not contain the answer, say so.
 When asked to show a batch listed below, write one short sentence and then
