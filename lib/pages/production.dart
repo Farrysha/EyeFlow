@@ -11,6 +11,8 @@ import 'package:flutter/services.dart';
 import '../data/production_repository.dart';
 import '../models/models.dart';
 
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Theme / constants
 // ─────────────────────────────────────────────────────────────────────────────
@@ -47,7 +49,7 @@ const _wastageReasons = [
 
 class IngredientEntry {
   IngredientEntry({required this.ingredient, required double qty, this.perUnit})
-      : controller = TextEditingController(text: _fmt(qty));
+    : controller = TextEditingController(text: _fmt(qty));
 
   final Ingredient ingredient;
   final TextEditingController controller;
@@ -58,6 +60,9 @@ class IngredientEntry {
   /// True once the supervisor changes the quantity by hand, so the BOM
   /// suggestion stops overwriting it.
   bool edited = false;
+
+  /// The ingredient lot this quantity is taken from (FR-02 AC-02).
+  IngredientLot? lot;
 
   String get name => ingredient.name;
   String get unit => ingredient.unit;
@@ -94,6 +99,11 @@ class _ProductionPageState extends State<ProductionPage> {
   List<Product> _products = [];
   List<Ingredient> _ingredientMaster = [];
   Map<String, List<BomLine>> _bom = {};
+  Map<String, List<IngredientLot>> _lots = {}; // ingredientId -> lots in stock
+
+  // FR-02 output: work-in-progress list for a stage
+  String _wipStage = _stages.first;
+  List<WorkInProgressItem> _wip = [];
   bool _loading = true;
   String? _loadError;
 
@@ -148,21 +158,36 @@ class _ProductionPageState extends State<ProductionPage> {
       final products = await _repo.loadProducts();
       final ingredients = await _repo.loadIngredients();
       final bom = await _repo.loadBom();
+      final lots = await _repo.loadBatches();
       if (!mounted) return;
       setState(() {
         _products = products;
         _ingredientMaster = ingredients;
         _bom = bom;
+        _lots = lots;
       });
     } catch (_) {
       if (!mounted) return;
       setState(
-            () => _loadError = 'Unable to load products. Please check your internet connection and try again.',
+        () => _loadError = 'Unable to load products. Please check your internet connection and try again.',
       );
     }
     if (!mounted) return;
     setState(() => _loading = false);
     await _syncQueue(silent: true);
+    await _loadWip(_stages[_stage]);
+  }
+
+  /// Loads the supervisor's Pending records at [stage]. Offline it simply
+  /// keeps the last list.
+  Future<void> _loadWip(String stage) async {
+    setState(() => _wipStage = stage);
+    try {
+      final items = await _repo.loadWorkInProgress(stage);
+      if (mounted && _wipStage == stage) setState(() => _wip = items);
+    } catch (_) {
+      /* offline – keep what is shown */
+    }
   }
 
   Future<void> _syncQueue({bool silent = false}) async {
@@ -214,8 +239,8 @@ class _ProductionPageState extends State<ProductionPage> {
               const SizedBox(height: 4),
               const Text(
                 'The server did not accept these records. They are still '
-                    'saved on this device. Check the details, then discard the '
-                    'record and enter it again if needed.',
+                'saved on this device. Check the details, then discard the '
+                'record and enter it again if needed.',
                 style: TextStyle(fontSize: 12, color: AppColors.textGrey),
               ),
               const SizedBox(height: 8),
@@ -281,7 +306,7 @@ class _ProductionPageState extends State<ProductionPage> {
         if (line.ingredientId == null) continue;
         totals.update(
           line.ingredientId!,
-              (v) => v + line.qtyPerUnit,
+          (v) => v + line.qtyPerUnit,
           ifAbsent: () => line.qtyPerUnit,
         );
       }
@@ -289,13 +314,37 @@ class _ProductionPageState extends State<ProductionPage> {
         final ing = _ingredientById(e.key);
         if (ing != null) {
           _ingredients.add(
-            IngredientEntry(ingredient: ing, qty: e.value, perUnit: e.value),
+            IngredientEntry(ingredient: ing, qty: e.value, perUnit: e.value)
+              ..lot = _defaultLot(ing.id),
           );
         }
       }
       _applyBomSuggestion(rebuild: false);
     });
   }
+
+  /// Soonest-expiring lot that has not expired yet, otherwise the first lot.
+  IngredientLot? _defaultLot(String ingredientId) {
+    final lots = _lots[ingredientId] ?? const <IngredientLot>[];
+    final today = DateTime.now();
+    for (final l in lots) {
+      if (!l.isExpired(today)) return l;
+    }
+    return lots.isEmpty ? null : lots.first;
+  }
+
+  /// Reloads stock after a save, so remaining quantities stay current.
+  Future<void> _reloadLots() async {
+    try {
+      final lots = await _repo.loadBatches();
+      if (mounted) setState(() => _lots = lots);
+    } catch (_) {
+      /* keep the old list – the server checks stock again anyway */
+    }
+  }
+
+  static const _insufficientMessage =
+      'Insufficient quantity in the selected ingredient batch.';
 
   static const _noRecipeMessage =
       'No recipe found for this product. Please configure the Bill of Materials first.';
@@ -311,7 +360,10 @@ class _ProductionPageState extends State<ProductionPage> {
   }
 
   void _advanceStage() {
-    if (_stage < _stages.length - 1) setState(() => _stage++);
+    if (_stage < _stages.length - 1) {
+      setState(() => _stage++);
+      _loadWip(_stages[_stage]);
+    }
   }
 
   void _changeQty(IngredientEntry item, double delta) {
@@ -397,7 +449,10 @@ class _ProductionPageState extends State<ProductionPage> {
 
     if (picked != null) {
       setState(
-            () => _ingredients.add(IngredientEntry(ingredient: picked, qty: 1)),
+        () => _ingredients.add(
+          IngredientEntry(ingredient: picked, qty: 1)
+            ..lot = _defaultLot(picked.id),
+        ),
       );
     }
   }
@@ -431,6 +486,21 @@ class _ProductionPageState extends State<ProductionPage> {
       _toast('Please select a wastage reason.');
       return;
     }
+    // FR-02 pre-condition: every ingredient comes from a registered batch.
+    if (_ingredients.any((i) => i.lot == null)) {
+      _toast('Please complete all required production fields.');
+      return;
+    }
+    // FR-02 AC-02 / BR-02: never take more than the batch has left.
+    if (_ingredients.any((i) => i.qty > i.lot!.qtyRemaining)) {
+      _toast(_insufficientMessage);
+      return;
+    }
+    // FR-02 exception: expired batch → warn and ask to confirm.
+    final today = DateTime.now();
+    for (final i in _ingredients) {
+      if (i.lot!.isExpired(today) && !await _confirmExpired(i.lot!)) return;
+    }
 
     final record = ProductionSubmission(
       batchNo: _batchController.text,
@@ -440,6 +510,7 @@ class _ProductionPageState extends State<ProductionPage> {
       wastedQty: wasted,
       wastageReason: wasted > 0 ? _wastageReason : null,
       ingredients: {for (final i in _ingredients) i.ingredient.id: i.qty},
+      batchIds: {for (final i in _ingredients) i.ingredient.id: i.lot!.id},
     );
 
     setState(() => _submitting = true);
@@ -460,8 +531,19 @@ class _ProductionPageState extends State<ProductionPage> {
       _resetForm();
       if (outcome == SubmitOutcome.saved) {
         await _syncQueue(silent: true); // we're online – send anything queued
+        await _reloadLots();
+        await _loadWip(record.stage); // the updated list for that stage
       } else {
         setState(() => _pendingSync++);
+      }
+    } on PostgrestException catch (e) {
+      if (!mounted) return;
+      // The server re-checks stock (someone else may have used the batch).
+      if (e.message.contains('Insufficient quantity')) {
+        _toast(_insufficientMessage);
+        await _reloadLots();
+      } else {
+        _toast('Unable to save production record. Please try again.');
       }
     } catch (_) {
       if (!mounted) return;
@@ -469,6 +551,32 @@ class _ProductionPageState extends State<ProductionPage> {
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  Future<bool> _confirmExpired(IngredientLot lot) async {
+    final d = lot.expiryDate!;
+    final date =
+        '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Expired batch'),
+        content: Text(
+          'This batch expired on $date. Confirm to proceed or select another batch.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Select another batch'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
   }
 
   void _resetForm() {
@@ -533,6 +641,8 @@ class _ProductionPageState extends State<ProductionPage> {
                     _ingredientsCard(),
                     const SizedBox(height: 14),
                     _outputWastageCard(),
+                    const SizedBox(height: 14),
+                    _wipCard(),
                   ],
                 ),
               ),
@@ -728,18 +838,145 @@ class _ProductionPageState extends State<ProductionPage> {
           for (final item in _ingredients)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
-              child: _IngredientRow(
-                item: item,
-                onMinus: () => _changeQty(item, -0.5),
-                onPlus: () => _changeQty(item, 0.5),
-                onRemove: () => _removeIngredient(item),
-                onChanged: () => setState(() => item.edited = true),
+              child: Column(
+                children: [
+                  _IngredientRow(
+                    item: item,
+                    onMinus: () => _changeQty(item, -0.5),
+                    onPlus: () => _changeQty(item, 0.5),
+                    onRemove: () => _removeIngredient(item),
+                    onChanged: () => setState(() => item.edited = true),
+                  ),
+                  const SizedBox(height: 6),
+                  _lotPicker(item),
+                ],
               ),
             ),
           const SizedBox(height: 2),
           _SoftRedButton(label: '+ Add Ingredients', onPressed: _addIngredient),
         ],
       ),
+    );
+  }
+
+  /// Batch / lot the ingredient is taken from, with what is left (FR-02).
+  Widget _lotPicker(IngredientEntry item) {
+    final lots = _lots[item.ingredient.id] ?? const <IngredientLot>[];
+    if (lots.isEmpty) {
+      return const Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          'No stock for this ingredient. Receive it in Inventory first.',
+          style: TextStyle(fontSize: 11, color: AppColors.red),
+        ),
+      );
+    }
+    final today = DateTime.now();
+    String label(IngredientLot l) {
+      final left = IngredientEntry._fmt(l.qtyRemaining);
+      final exp = l.expiryDate == null
+          ? ''
+          : ' · exp ${l.expiryDate!.day}/${l.expiryDate!.month}/${l.expiryDate!.year}';
+      final expired = l.isExpired(today) ? ' (EXPIRED)' : '';
+      return 'Lot ${l.lotNumber} · $left ${item.unit} left$exp$expired';
+    }
+
+    final over = item.lot != null && item.qty > item.lot!.qtyRemaining;
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: AppColors.field,
+        borderRadius: BorderRadius.circular(8),
+        border: over ? Border.all(color: AppColors.red) : null,
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<IngredientLot>(
+          key: ValueKey('lot-${item.ingredient.id}'),
+          isExpanded: true,
+          value: lots.contains(item.lot) ? item.lot : null,
+          hint: const Text(
+            'Select batch / lot',
+            style: TextStyle(fontSize: 12, color: AppColors.textGrey),
+          ),
+          style: const TextStyle(fontSize: 12, color: AppColors.textDark),
+          items: [
+            for (final l in lots)
+              DropdownMenuItem(
+                value: l,
+                child: Text(label(l), overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: (l) => setState(() => item.lot = l),
+        ),
+      ),
+    );
+  }
+
+  // ── Work in progress (FR-02 output) ────────────────────────────────────────
+  Widget _wipCard() {
+    String time(DateTime t) =>
+        '${t.day}/${t.month} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    return _SectionCard(
+      title: 'Work in progress · $_wipStage',
+      child: _wip.isEmpty
+          ? const Text(
+              'No pending records at this stage.',
+              style: TextStyle(fontSize: 12, color: AppColors.textGrey),
+            )
+          : Column(
+              children: [
+                for (final w in _wip)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${w.batchNo} · ${w.productName}',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textDark,
+                                ),
+                              ),
+                              Text(
+                                '${w.qtyProduced} units · ${time(w.loggedAt)}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textGrey,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF7E0),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            w.status,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF9A6B00),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 
@@ -994,7 +1231,7 @@ class _FilledTextField extends StatelessWidget {
         keyboardType: keyboardType,
         inputFormatters: formatters,
         style:
-        textStyle ??
+            textStyle ??
             const TextStyle(fontSize: 13, color: AppColors.textDark),
         decoration: InputDecoration(
           hintText: hint,
@@ -1098,18 +1335,18 @@ class _StageStepper extends StatelessWidget {
                           ),
                           child: i < current
                               ? const Icon(
-                            Icons.check,
-                            size: 15,
-                            color: Colors.white,
-                          )
+                                  Icons.check,
+                                  size: 15,
+                                  color: Colors.white,
+                                )
                               : Text(
-                            '${i + 1}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                                  '${i + 1}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                         ),
                         const SizedBox(height: 4),
                         Text(

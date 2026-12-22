@@ -18,11 +18,11 @@ final _now = DateTime(2026, 12, 21);
 Matcher _rm(double expected) => closeTo(expected, 0.005);
 
 Map<String, dynamic> _ingredient(
-    String name,
-    double qty,
-    double unitCost, {
-      String unit = 'kg',
-    }) => {
+  String name,
+  double qty,
+  double unitCost, {
+  String unit = 'kg',
+}) => {
   'qty_used': qty,
   'ingredients': {
     'name': name,
@@ -222,8 +222,8 @@ void main() {
     });
 
     testWidgets('TC-FR06-09 the page shows the "no verified records" message', (
-        tester,
-        ) async {
+      tester,
+    ) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: ReportsPage(repository: EmptyReportsRepository()),
@@ -242,11 +242,11 @@ void main() {
 
   group('FR-06 inventory report', () {
     Map<String, dynamic> lot(
-        String id,
-        String name,
-        double qty,
-        double par,
-        ) => {
+      String id,
+      String name,
+      double qty,
+      double par,
+    ) => {
       'ingredient_id': id,
       'qty_remaining': qty,
       'ingredients': {'name': name, 'unit_of_measure': 'kg', 'par_level': par},
@@ -279,4 +279,78 @@ void main() {
       expect(const InventoryItem('Salt', 0, 0, 'kg').status, StockStatus.ok);
     });
   });
+
+  group('FR-06 filters, margin and batch cost', () {
+    test('TC-FR06-12 profit margin uses the selling price; '
+        'no price gives "Not available"', () {
+      final rows = _sampleMonth();
+      rows[0]['products'] = {
+        'product_name': 'Cheese Puffs',
+        'selling_price': 0.50,
+      };
+      final r = SupabaseReportsRepository.buildCosting(rows, now: _now);
+      final puffs = r.products.firstWhere((p) => p.name == 'Cheese Puffs');
+      final curls = r.products.firstWhere((p) => p.name == 'Corn Curls');
+      // cost/unit 31.40 / 100 = 0.314 → margin (0.50 - 0.314) / 0.50 = 37.2%
+      expect(puffs.marginPercent, closeTo(37.2, 0.005));
+      expect(curls.marginPercent, isNull);
+    });
+
+    test('TC-FR06-13 the cost of the batch actually used is preferred over '
+        'the current ingredient cost', () {
+      final rows = _sampleMonth();
+      // B-1's flour came from a lot bought at RM 2.00 (current cost RM 2.50)
+      ((rows[0]['production_ingredients'] as List)[0]
+          as Map)['ingredient_batch'] = {
+        'unit_cost': 2.00,
+      };
+      final r = SupabaseReportsRepository.buildCosting(rows, now: _now);
+      // 10 × 2.00 + 2 × 3.20 + 5 × 2.50 = 38.90
+      expect(r.totalCost, _rm(38.90));
+    });
+
+    test('TC-FR06-14 the period label follows the chosen date range', () {
+      expect(ReportFilter.thisMonth(_now).label, 'DEC');
+      final custom = ReportFilter(
+        from: DateTime(2026, 12, 1),
+        to: DateTime(2026, 12, 15),
+      );
+      expect(custom.label, '1/12–15/12');
+      final r = SupabaseReportsRepository.buildCosting(
+        _sampleMonth(),
+        now: _now,
+        periodLabel: custom.label,
+      );
+      expect(r.periodLabel, '1/12–15/12');
+    });
+
+    testWidgets('TC-FR06-15 a product without a BOM shows the '
+        '"cannot be calculated" message', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(home: ReportsPage(repository: _NoRecipeRepo())),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Cost cannot be calculated. Please configure the Bill of '
+          'Materials for this product.',
+        ),
+        findsOneWidget,
+      );
+    });
+  });
+}
+
+class _NoRecipeRepo extends EmptyReportsRepository {
+  @override
+  Future<CostingReport> fetchCosting([ReportFilter? filter]) async =>
+      const CostingReport(
+        periodLabel: 'DEC',
+        ingredients: [],
+        products: [],
+        noRecipe: true,
+      );
 }

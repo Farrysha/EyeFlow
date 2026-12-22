@@ -4,9 +4,6 @@
 // offline queue the page relies on (FR-07). No device, network or Supabase:
 // the repository below fakes the server.
 //
-// Not covered here: AC-02 ("consumption exceeds the remaining batch quantity")
-// – the page does not pick ingredient batches yet, so there is nothing to test.
-//
 // Run with:  flutter test test/production_test.dart
 
 import 'dart:io';
@@ -25,6 +22,30 @@ class FakeProductionRepository extends ProductionRepository {
 
   bool online = true;
   bool serverRejects = false;
+
+  /// Lots in stock. Flour lot F-OLD has expired; tests swap these as needed.
+  Map<String, List<IngredientLot>> lots = {
+    'I-1': [
+      IngredientLot(
+        id: 'B-F1',
+        ingredientId: 'I-1',
+        lotNumber: 'F-001',
+        qtyRemaining: 50,
+        expiryDate: DateTime.now().add(const Duration(days: 30)),
+      ),
+    ],
+    'I-2': [
+      const IngredientLot(
+        id: 'B-S1',
+        ingredientId: 'I-2',
+        lotNumber: 'S-001',
+        qtyRemaining: 10,
+      ),
+    ],
+  };
+
+  @override
+  Future<Map<String, List<IngredientLot>>> loadBatches() async => lots;
   final sent = <Map<String, dynamic>>[];
 
   @override
@@ -47,6 +68,20 @@ class FakeProductionRepository extends ProductionRepository {
     ],
   };
 
+  /// Records sent so far act as the Pending records in Supabase.
+  @override
+  Future<List<WorkInProgressItem>> loadWorkInProgress(String stage) async => [
+    for (final p in sent.reversed)
+      if ((p['log'] as Map)['stage_name'] == stage)
+        WorkInProgressItem(
+          batchNo: (p['log'] as Map)['batch_no'],
+          productName: 'Cheese Puffs',
+          qtyProduced: (p['log'] as Map)['qty_produced'],
+          status: 'Pending',
+          loggedAt: DateTime(2026, 12, 21, 9, 5),
+        ),
+  ];
+
   @override
   Future<void> send(Map<String, dynamic> payload) async {
     if (!online) throw const SocketException('No internet');
@@ -68,11 +103,14 @@ ProductionSubmission _record(String batchNo) => ProductionSubmission(
 );
 
 // ── page helpers ─────────────────────────────────────────────────────────────
-Future<FakeProductionRepository> _openPage(WidgetTester tester) async {
+Future<FakeProductionRepository> _openPage(
+  WidgetTester tester, {
+  FakeProductionRepository? repo,
+}) async {
   tester.view.physicalSize = const Size(1080, 2400);
   tester.view.devicePixelRatio = 2.5;
   addTearDown(tester.view.reset);
-  final repo = FakeProductionRepository();
+  repo ??= FakeProductionRepository();
   await tester.pumpWidget(MaterialApp(home: ProductionPage(repository: repo)));
   await tester.pumpAndSettle();
   return repo;
@@ -109,8 +147,8 @@ void main() {
 
   group('FR-02 AC-01: submit a valid production entry', () {
     testWidgets('TC-FR02-01 record is sent and confirmed as Pending', (
-        tester,
-        ) async {
+      tester,
+    ) async {
       final repo = await _openPage(tester);
       await _selectProduct(tester, 'Cheese Puffs');
       await _enterOutput(tester, '120');
@@ -129,7 +167,7 @@ void main() {
 
     testWidgets(
       'TC-FR02-02 BOM suggests ingredient quantities for the output',
-          (tester) async {
+      (tester) async {
         final repo = await _openPage(tester);
         await _selectProduct(tester, 'Cheese Puffs');
         await _enterOutput(tester, '120');
@@ -141,8 +179,8 @@ void main() {
         await _submit(tester);
         final ingredients = repo.sent.single['ingredients'] as List;
         expect(ingredients, [
-          {'ingredient_id': 'I-1', 'qty_used': 12.0},
-          {'ingredient_id': 'I-2', 'qty_used': 2.4},
+          {'ingredient_id': 'I-1', 'qty_used': 12.0, 'ing_batch_id': 'B-F1'},
+          {'ingredient_id': 'I-2', 'qty_used': 2.4, 'ing_batch_id': 'B-S1'},
         ]);
       },
     );
@@ -150,8 +188,8 @@ void main() {
 
   group('FR-02 AC-03: device offline', () {
     testWidgets('TC-FR02-03 entry is saved on the device and confirmed', (
-        tester,
-        ) async {
+      tester,
+    ) async {
       final repo = await _openPage(tester);
       repo.online = false;
       await _selectProduct(tester, 'Cheese Puffs');
@@ -199,8 +237,8 @@ void main() {
     });
 
     testWidgets('TC-FR02-06 product without a BOM recipe is refused', (
-        tester,
-        ) async {
+      tester,
+    ) async {
       final repo = await _openPage(tester);
       await _selectProduct(tester, 'Corn Curls');
       await _enterOutput(tester, '50');
@@ -216,8 +254,8 @@ void main() {
     });
 
     testWidgets('TC-FR02-07 wastage without a reason is refused', (
-        tester,
-        ) async {
+      tester,
+    ) async {
       final repo = await _openPage(tester);
       await _selectProduct(tester, 'Cheese Puffs');
       await _enterOutput(tester, '120');
@@ -229,6 +267,111 @@ void main() {
 
       expect(repo.sent, isEmpty);
       expect(find.text('Please select a wastage reason.'), findsOneWidget);
+    });
+  });
+
+  group('FR-02 AC-02: ingredient batches', () {
+    testWidgets('TC-FR02-12 using more than the batch has left is refused', (
+      tester,
+    ) async {
+      final repo = await _openPage(tester);
+      await _selectProduct(tester, 'Cheese Puffs');
+      // Sugar 0.02 kg × 600 = 12 kg, but lot S-001 has only 10 kg left
+      await _enterOutput(tester, '600');
+      await _submit(tester);
+
+      expect(repo.sent, isEmpty);
+      expect(
+        find.text('Insufficient quantity in the selected ingredient batch.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('TC-FR02-13 an expired batch asks for confirmation first', (
+      tester,
+    ) async {
+      final repo = FakeProductionRepository()
+        ..lots['I-1'] = [
+          IngredientLot(
+            id: 'B-F0',
+            ingredientId: 'I-1',
+            lotNumber: 'F-OLD',
+            qtyRemaining: 50,
+            expiryDate: DateTime(2026, 1, 15),
+          ),
+        ];
+      await _openPage(tester, repo: repo);
+      await _selectProduct(tester, 'Cheese Puffs');
+      await _enterOutput(tester, '120');
+      await _submit(tester);
+
+      expect(
+        find.text(
+          'This batch expired on 15/01/2026. Confirm to proceed or select another batch.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Select another batch'));
+      await tester.pumpAndSettle();
+      expect(repo.sent, isEmpty);
+
+      await _submit(tester);
+      await tester.tap(find.text('Confirm'));
+      await tester.pumpAndSettle();
+      expect(repo.sent, hasLength(1));
+    });
+
+    testWidgets('TC-FR02-14 the soonest-expiring batch is picked by default', (
+      tester,
+    ) async {
+      final soon = DateTime.now().add(const Duration(days: 5));
+      final repo = FakeProductionRepository()
+        ..lots['I-1'] = [
+          IngredientLot(
+            id: 'B-SOON',
+            ingredientId: 'I-1',
+            lotNumber: 'F-SOON',
+            qtyRemaining: 40,
+            expiryDate: soon,
+          ),
+          IngredientLot(
+            id: 'B-LATER',
+            ingredientId: 'I-1',
+            lotNumber: 'F-LATER',
+            qtyRemaining: 40,
+            expiryDate: soon.add(const Duration(days: 60)),
+          ),
+        ];
+      await _openPage(tester, repo: repo);
+      await _selectProduct(tester, 'Cheese Puffs');
+      await _enterOutput(tester, '120');
+
+      expect(find.textContaining('Lot F-SOON'), findsOneWidget);
+      await _submit(tester);
+      final flour = (repo.sent.single['ingredients'] as List).first as Map;
+      expect(flour['ing_batch_id'], 'B-SOON');
+    });
+
+    testWidgets('TC-FR02-15 an ingredient with no stock cannot be submitted', (
+      tester,
+    ) async {
+      final repo = FakeProductionRepository()..lots.remove('I-2');
+      await _openPage(tester, repo: repo);
+      await _selectProduct(tester, 'Cheese Puffs');
+      await _enterOutput(tester, '120');
+
+      expect(
+        find.text(
+          'No stock for this ingredient. Receive it in Inventory first.',
+        ),
+        findsOneWidget,
+      );
+      await _submit(tester);
+      expect(repo.sent, isEmpty);
+      expect(
+        find.text('Please complete all required production fields.'),
+        findsOneWidget,
+      );
     });
   });
 
@@ -259,7 +402,7 @@ void main() {
   group('FR-02 / FR-07 offline queue', () {
     test(
       'TC-FR02-10 queued records are sent in creation order on reconnect',
-          () async {
+      () async {
         final repo = FakeProductionRepository()..online = false;
         await repo.submit(_record('PRD-1'));
         await repo.submit(_record('PRD-2'));
@@ -278,7 +421,7 @@ void main() {
 
     test(
       'TC-FR02-11 a record the server rejects stays on the device, flagged',
-          () async {
+      () async {
         final repo = FakeProductionRepository()..online = false;
         await repo.submit(_record('PRD-1'));
 
@@ -292,6 +435,27 @@ void main() {
         final flagged = await repo.flaggedRecords();
         expect(flagged.single.$1.batchNo, 'PRD-1');
         expect(flagged.single.$2, contains('duplicate'));
+      },
+    );
+  });
+
+  group('FR-02 output: work-in-progress list', () {
+    testWidgets(
+      'TC-FR02-16 after submitting, the record appears in the stage\'s '
+      'work-in-progress list as Pending',
+      (tester) async {
+        final repo = await _openPage(tester);
+        expect(find.text('Work in progress · Prep'), findsOneWidget);
+        expect(find.text('No pending records at this stage.'), findsOneWidget);
+
+        await _selectProduct(tester, 'Cheese Puffs');
+        await _enterOutput(tester, '120');
+        await _submit(tester);
+
+        final batchNo = (repo.sent.single['log'] as Map)['batch_no'];
+        expect(find.textContaining('$batchNo · Cheese Puffs'), findsOneWidget);
+        expect(find.textContaining('120 units ·'), findsOneWidget);
+        expect(find.text('No pending records at this stage.'), findsNothing);
       },
     );
   });

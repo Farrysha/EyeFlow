@@ -29,9 +29,10 @@ class ProductionSubmission {
     required this.wastedQty,
     this.wastageReason,
     required this.ingredients,
+    this.batchIds = const {},
     DateTime? recordedAt,
   }) : id = id ?? newUuid(),
-        recordedAt = recordedAt ?? DateTime.now();
+       recordedAt = recordedAt ?? DateTime.now();
 
   final String id;
   final String batchNo;
@@ -43,6 +44,9 @@ class ProductionSubmission {
 
   /// ingredientId -> quantity used
   final Map<String, double> ingredients;
+
+  /// ingredientId -> ing_batch_id of the lot it was taken from (FR-02 AC-02)
+  final Map<String, String> batchIds;
   final DateTime recordedAt;
 
   Map<String, dynamic> toPayload() => {
@@ -58,7 +62,11 @@ class ProductionSubmission {
     },
     'ingredients': [
       for (final e in ingredients.entries)
-        {'ingredient_id': e.key, 'qty_used': e.value},
+        {
+          'ingredient_id': e.key,
+          'qty_used': e.value,
+          'ing_batch_id': batchIds[e.key],
+        },
     ],
   };
 
@@ -77,8 +85,69 @@ class ProductionSubmission {
         for (final i in (p['ingredients'] as List))
           i['ingredient_id'].toString(): (i['qty_used'] as num).toDouble(),
       },
+      batchIds: {
+        for (final i in (p['ingredients'] as List))
+          if (i['ing_batch_id'] != null)
+            i['ingredient_id'].toString(): i['ing_batch_id'].toString(),
+      },
     );
   }
+}
+
+/// One ingredient lot in stock (ingredient_batch, created by FR-04).
+class IngredientLot {
+  const IngredientLot({
+    required this.id,
+    required this.ingredientId,
+    required this.lotNumber,
+    required this.qtyRemaining,
+    this.expiryDate,
+  });
+
+  final String id, ingredientId, lotNumber;
+  final double qtyRemaining;
+  final DateTime? expiryDate;
+
+  bool isExpired(DateTime today) =>
+      expiryDate != null &&
+      expiryDate!.isBefore(DateTime(today.year, today.month, today.day));
+
+  factory IngredientLot.fromMap(Map<String, dynamic> m) => IngredientLot(
+    id: m['ing_batch_id'].toString(),
+    ingredientId: m['ingredient_id'].toString(),
+    lotNumber: m['lot_number']?.toString() ?? '-',
+    qtyRemaining: (m['qty_remaining'] as num?)?.toDouble() ?? 0,
+    expiryDate: m['expiry_date'] == null
+        ? null
+        : DateTime.tryParse(m['expiry_date'].toString()),
+  );
+}
+
+/// A submitted record shown in the work-in-progress list (FR-02 output).
+class WorkInProgressItem {
+  const WorkInProgressItem({
+    required this.batchNo,
+    required this.productName,
+    required this.qtyProduced,
+    required this.status,
+    required this.loggedAt,
+  });
+
+  final String batchNo, productName, status;
+  final int qtyProduced;
+  final DateTime loggedAt;
+
+  factory WorkInProgressItem.fromMap(Map<String, dynamic> m) =>
+      WorkInProgressItem(
+        batchNo: m['batch_no']?.toString() ?? '',
+        productName:
+            (m['products'] as Map<String, dynamic>?)?['product_name'] ?? '',
+        qtyProduced: (m['qty_produced'] as num?)?.toInt() ?? 0,
+        status: m['status']?.toString() ?? 'Pending',
+        loggedAt:
+            DateTime.tryParse(m['logged_at']?.toString() ?? '')?.toLocal() ??
+            DateTime.now(),
+      );
 }
 
 enum SubmitOutcome { saved, queued }
@@ -96,12 +165,13 @@ class ProductionRepository {
   static const _productsKey = 'cache_products_v1';
   static const _ingredientsKey = 'cache_ingredients_v1';
   static const _bomKey = 'cache_bom_v1';
+  static const _batchesKey = 'cache_batches_v1';
 
   // ── master data (online first, cached copy when offline) ───────────────────
   Future<List<Product>> loadProducts() async {
     final rows = await _cached(
       _productsKey,
-          () => _db.from('products').select().order('product_name'),
+      () => _db.from('products').select().order('product_name'),
     );
     return rows.map((e) => Product.fromMap(e)).toList();
   }
@@ -109,7 +179,7 @@ class ProductionRepository {
   Future<List<Ingredient>> loadIngredients() async {
     final rows = await _cached(
       _ingredientsKey,
-          () => _db.from('ingredients').select().order('name'),
+      () => _db.from('ingredients').select().order('name'),
     );
     return rows.map((e) => Ingredient.fromMap(e)).toList();
   }
@@ -119,11 +189,11 @@ class ProductionRepository {
   Future<Map<String, List<BomLine>>> loadBom() async {
     final rows = await _cached(
       _bomKey,
-          () => _db
+      () => _db
           .from('bom_recipe')
           .select(
-        'product_id, ingredient_id, stage_name, qty_required_per_unit',
-      ),
+            'product_id, ingredient_id, stage_name, qty_required_per_unit',
+          ),
     );
     final result = <String, List<BomLine>>{};
     for (final r in rows) {
@@ -134,10 +204,59 @@ class ProductionRepository {
     return result;
   }
 
+  /// Lots that still have stock, grouped by ingredient, soonest expiry first
+  /// (so the first lot is the default pick). Returns ingredientId -> lots.
+  Future<Map<String, List<IngredientLot>>> loadBatches() async {
+    final rows = await _cached(
+      _batchesKey,
+      () => _db
+          .from('ingredient_batch')
+          .select(
+            'ing_batch_id, ingredient_id, lot_number, qty_remaining, expiry_date',
+          )
+          .gt('qty_remaining', 0),
+    );
+    final result = <String, List<IngredientLot>>{};
+    for (final r in rows) {
+      final lot = IngredientLot.fromMap(r);
+      result.putIfAbsent(lot.ingredientId, () => []).add(lot);
+    }
+    for (final lots in result.values) {
+      lots.sort((a, b) {
+        if (a.expiryDate == null) return 1;
+        if (b.expiryDate == null) return -1;
+        return a.expiryDate!.compareTo(b.expiryDate!);
+      });
+    }
+    return result;
+  }
+
+  /// FR-02 output: the work-in-progress list for a stage – this
+  /// supervisor's records at that stage still waiting for verification,
+  /// newest first.
+  Future<List<WorkInProgressItem>> loadWorkInProgress(String stage) async {
+    final userId = _db.auth.currentUser?.id;
+    if (userId == null) return const [];
+    final rows = await _db
+        .from('production_logs')
+        .select(
+          'batch_no, qty_produced, status, logged_at, products(product_name)',
+        )
+        .eq('stage_name', stage)
+        .eq('status', 'Pending')
+        .eq('logged_by', userId)
+        .order('logged_at', ascending: false)
+        .limit(10);
+    return [
+      for (final r in rows as List)
+        WorkInProgressItem.fromMap(Map<String, dynamic>.from(r as Map)),
+    ];
+  }
+
   Future<List<Map<String, dynamic>>> _cached(
-      String key,
-      Future<List<dynamic>> Function() fetch,
-      ) async {
+    String key,
+    Future<List<dynamic>> Function() fetch,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
     try {
       final rows = (await fetch()).cast<Map<String, dynamic>>();

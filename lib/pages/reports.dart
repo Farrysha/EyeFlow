@@ -16,6 +16,7 @@
 //   Navigator.push(context, MaterialPageRoute(builder: (_) => const ReportsPage()));
 
 import 'ai_assistant.dart';
+
 import 'package:flutter/material.dart';
 
 import '../data/supabase_reports_repository.dart';
@@ -50,12 +51,24 @@ class ProductCost {
     required this.name,
     required this.units,
     required this.totalCost,
+    this.sellingPrice,
+    this.productId,
   });
   final String name;
   final int units;
   final double totalCost; // RM
+  final double? sellingPrice; // RM per unit, products.selling_price
+  final String? productId;
 
   double get costPerUnit => units == 0 ? 0 : totalCost / units;
+
+  /// FR-06: profit margin against the selling price, as a percentage.
+  /// Null ("Not available") when no selling price is set.
+  double? get marginPercent {
+    final price = sellingPrice;
+    if (price == null || price <= 0 || units == 0) return null;
+    return (price - costPerUnit) / price * 100;
+  }
 }
 
 class CostingReport {
@@ -63,10 +76,14 @@ class CostingReport {
     required this.periodLabel,
     required this.ingredients,
     required this.products,
+    this.noRecipe = false,
   });
   final String periodLabel; // e.g. "NOV"
   final List<IngredientCost> ingredients;
   final List<ProductCost> products;
+
+  /// FR-06 exception: the selected product has no BOM recipe.
+  final bool noRecipe;
 
   double get totalCost => products.fold(0.0, (sum, p) => sum + p.totalCost);
   int get totalUnits => products.fold(0, (sum, p) => sum + p.units);
@@ -151,10 +168,70 @@ class InventoryReport {
 // ─────────────────────────────────────────────────────────────────────────────
 // Repository – the ONLY place that knows where data comes from
 // ─────────────────────────────────────────────────────────────────────────────
+/// Product and date range chosen on the Reports page (FR-06 input).
+class ReportFilter {
+  const ReportFilter({required this.from, required this.to, this.productId});
+
+  /// The current calendar month, all products – the default view.
+  factory ReportFilter.thisMonth([DateTime? now]) {
+    final n = now ?? DateTime.now();
+    return ReportFilter(
+      from: DateTime(n.year, n.month),
+      to: DateTime(n.year, n.month + 1, 0),
+    );
+  }
+
+  final DateTime from; // first day, inclusive
+  final DateTime to; // last day, inclusive
+  final String? productId; // null = all products
+
+  static const _months = [
+    'JAN',
+    'FEB',
+    'MAR',
+    'APR',
+    'MAY',
+    'JUN',
+    'JUL',
+    'AUG',
+    'SEP',
+    'OCT',
+    'NOV',
+    'DEC',
+  ];
+
+  /// "DEC" for a whole calendar month, otherwise "1/12–21/12".
+  String get label {
+    final wholeMonth =
+        from.day == 1 &&
+        to.year == from.year &&
+        to.month == from.month &&
+        to.day == DateTime(from.year, from.month + 1, 0).day;
+    if (wholeMonth) return _months[from.month - 1];
+    return '${from.day}/${from.month}–${to.day}/${to.month}';
+  }
+
+  ReportFilter copyWith({DateTime? from, DateTime? to, String? productId}) =>
+      ReportFilter(
+        from: from ?? this.from,
+        to: to ?? this.to,
+        productId: productId ?? this.productId,
+      );
+
+  ReportFilter allProducts() => ReportFilter(from: from, to: to);
+}
+
+/// A product the manager can filter by.
+class ReportProduct {
+  const ReportProduct(this.id, this.name);
+  final String id, name;
+}
+
 abstract class ReportsRepository {
-  Future<CostingReport> fetchCosting();
-  Future<WastageReport> fetchWastage();
+  Future<CostingReport> fetchCosting([ReportFilter? filter]);
+  Future<WastageReport> fetchWastage([ReportFilter? filter]);
   Future<InventoryReport> fetchInventory();
+  Future<List<ReportProduct>> fetchProducts();
 }
 
 /// Sample data for previewing the layout without a database.
@@ -165,7 +242,10 @@ class MockReportsRepository implements ReportsRepository {
   static const _delay = Duration(milliseconds: 400); // simulates network
 
   @override
-  Future<CostingReport> fetchCosting() async {
+  Future<List<ReportProduct>> fetchProducts() async => const [];
+
+  @override
+  Future<CostingReport> fetchCosting([ReportFilter? filter]) async {
     await Future.delayed(_delay);
     return const CostingReport(
       periodLabel: 'NOV',
@@ -187,7 +267,7 @@ class MockReportsRepository implements ReportsRepository {
   }
 
   @override
-  Future<WastageReport> fetchWastage() async {
+  Future<WastageReport> fetchWastage([ReportFilter? filter]) async {
     await Future.delayed(_delay);
     return const WastageReport(
       ratePercent: 6.8,
@@ -236,17 +316,21 @@ class EmptyReportsRepository implements ReportsRepository {
   const EmptyReportsRepository();
 
   @override
-  Future<CostingReport> fetchCosting() async =>
+  Future<List<ReportProduct>> fetchProducts() async => const [];
+
+  @override
+  Future<CostingReport> fetchCosting([ReportFilter? filter]) async =>
       const CostingReport(periodLabel: '-', ingredients: [], products: []);
 
   @override
-  Future<WastageReport> fetchWastage() async => const WastageReport(
-    ratePercent: 0,
-    wasteCost: 0,
-    batches: [],
-    reasons: [],
-    topIngredients: [],
-  );
+  Future<WastageReport> fetchWastage([ReportFilter? filter]) async =>
+      const WastageReport(
+        ratePercent: 0,
+        wasteCost: 0,
+        batches: [],
+        reasons: [],
+        topIngredients: [],
+      );
 
   @override
   Future<InventoryReport> fetchInventory() async =>
@@ -296,18 +380,53 @@ class _ReportsPageState extends State<ReportsPage> {
 
   ReportTab _tab = ReportTab.costing;
 
+  /// Product and date range for Costing and Wastage (FR-06 input).
+  ReportFilter _filter = ReportFilter.thisMonth();
+  List<ReportProduct> _products = [];
+
   // `late` = each report is only requested the first time its tab is opened.
-  late Future<CostingReport> _costing = _repo.fetchCosting();
-  late Future<WastageReport> _wastage = _repo.fetchWastage();
+  late Future<CostingReport> _costing = _repo.fetchCosting(_filter);
+  late Future<WastageReport> _wastage = _repo.fetchWastage(_filter);
   late Future<InventoryReport> _inventory = _repo.fetchInventory();
+
+  @override
+  void initState() {
+    super.initState();
+    _repo
+        .fetchProducts()
+        .then((p) {
+          if (mounted) setState(() => _products = p);
+        })
+        .catchError((_) {});
+  }
+
+  void _applyFilter(ReportFilter f) {
+    setState(() {
+      _filter = f;
+      _costing = _repo.fetchCosting(f);
+      _wastage = _repo.fetchWastage(f);
+    });
+  }
+
+  Future<void> _pickDates() async {
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2024),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+      initialDateRange: DateTimeRange(start: _filter.from, end: _filter.to),
+    );
+    if (picked != null) {
+      _applyFilter(_filter.copyWith(from: picked.start, to: picked.end));
+    }
+  }
 
   void _askAi() {
     if (widget.onAskAi != null) {
       widget.onAskAi!();
     } else {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const AiAssistantPage()),
-      );
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const AiAssistantPage()));
     }
   }
 
@@ -315,12 +434,12 @@ class _ReportsPageState extends State<ReportsPage> {
     return switch (_tab) {
       ReportTab.costing => _FutureBody<CostingReport>(
         future: _costing,
-        onRetry: () => setState(() => _costing = _repo.fetchCosting()),
+        onRetry: () => setState(() => _costing = _repo.fetchCosting(_filter)),
         builder: (r) => _CostingView(report: r),
       ),
       ReportTab.wastage => _FutureBody<WastageReport>(
         future: _wastage,
-        onRetry: () => setState(() => _wastage = _repo.fetchWastage()),
+        onRetry: () => setState(() => _wastage = _repo.fetchWastage(_filter)),
         builder: (r) => _WastageView(report: r),
       ),
       ReportTab.inventory => _FutureBody<InventoryReport>(
@@ -357,6 +476,10 @@ class _ReportsPageState extends State<ReportsPage> {
                   const SizedBox(height: 14),
                   _tabBar(),
                   const SizedBox(height: 14),
+                  if (_tab != ReportTab.inventory) ...[
+                    _filterBar(),
+                    const SizedBox(height: 14),
+                  ],
                   _body(),
                 ],
               ),
@@ -365,6 +488,74 @@ class _ReportsPageState extends State<ReportsPage> {
           _AskAiButton(onTap: _askAi),
         ],
       ),
+    );
+  }
+
+  Widget _filterBar() {
+    String two(int n) => n.toString().padLeft(2, '0');
+    String d(DateTime x) => '${two(x.day)}/${two(x.month)}/${x.year}';
+    final border = BoxDecoration(
+      border: Border.all(color: _C.lightGrey),
+      borderRadius: BorderRadius.circular(6),
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            height: 42,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: border,
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String?>(
+                key: const ValueKey('report-product'),
+                isExpanded: true,
+                value: _filter.productId,
+                style: const TextStyle(fontSize: 12, color: _C.black),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('All products'),
+                  ),
+                  for (final p in _products)
+                    DropdownMenuItem<String?>(
+                      value: p.id,
+                      child: Text(p.name, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (id) => _applyFilter(
+                  id == null
+                      ? _filter.allProducts()
+                      : _filter.copyWith(productId: id),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: InkWell(
+            onTap: _pickDates,
+            child: Container(
+              height: 42,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: border,
+              child: Row(
+                children: [
+                  const Icon(Icons.date_range, size: 16, color: _C.grey),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${d(_filter.from)} – ${d(_filter.to)}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -398,9 +589,18 @@ class _CostingView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (report.noRecipe) {
+      return const _SectionBox(
+        title: 'Cost breakdown',
+        child: _EmptyNote(
+          message: 'Cost cannot be calculated. Please configure the Bill of Materials for this product.',
+        ),
+      );
+    }
     final sorted = [...report.ingredients]
       ..sort((a, b) => b.cost.compareTo(a.cost));
     final maxCost = sorted.isEmpty ? 1.0 : sorted.first.cost;
+    final missingPrice = report.products.any((p) => p.marginPercent == null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -450,6 +650,7 @@ class _CostingView extends StatelessWidget {
               _Col('Units', flex: 2, align: Alignment.centerRight),
               _Col('Cost/Unit', flex: 3, align: Alignment.centerRight),
               _Col('Total', flex: 3, align: Alignment.centerRight),
+              _Col('Margin', flex: 2, align: Alignment.centerRight),
             ],
             rows: [
               for (final p in report.products)
@@ -458,6 +659,11 @@ class _CostingView extends StatelessWidget {
                   _cell(_int(p.units)),
                   _cell(_money(p.costPerUnit, decimals: 2)),
                   _cell(_money(p.totalCost)),
+                  _cell(
+                    p.marginPercent == null
+                        ? 'N/A'
+                        : '${p.marginPercent!.toStringAsFixed(1)}%',
+                  ),
                 ],
             ],
             footer: [
@@ -465,9 +671,18 @@ class _CostingView extends StatelessWidget {
               _cell(_int(report.totalUnits), red: true),
               _cell(_money(report.avgCostPerUnit, decimals: 2), red: true),
               _cell(_money(report.totalCost), red: true),
+              _cell('', red: true),
             ],
           ),
         ),
+        if (missingPrice && report.products.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Margin: Not available for products without a selling price. '
+            'Please set the selling price for these products.',
+            style: TextStyle(fontSize: 11, color: _C.grey),
+          ),
+        ],
       ],
     );
   }
@@ -538,7 +753,7 @@ class _WastageView extends StatelessWidget {
                   value: '${_int(st.qty)} units',
                   valueWidth: 70,
                   fraction:
-                  st.qty /
+                      st.qty /
                       report.stages
                           .map((e) => e.qty)
                           .reduce((a, b) => a > b ? a : b),
@@ -584,13 +799,13 @@ class _WastageView extends StatelessWidget {
                                   width: 11,
                                   height: 11,
                                   color:
-                                  _reasonColors[i % _reasonColors.length],
+                                      _reasonColors[i % _reasonColors.length],
                                 ),
                                 const SizedBox(width: 8),
                                 Flexible(
                                   child: Text(
                                     '${report.reasons[i].name} '
-                                        '${_num(report.reasons[i].percent)}%',
+                                    '${_num(report.reasons[i].percent)}%',
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 12,
@@ -685,27 +900,27 @@ class _InventoryViewState extends State<_InventoryView> {
           title: 'Inventory report',
           child: items.isEmpty
               ? _EmptyNote(
-            message: widget.report.items.isEmpty
-                ? 'No inventory data yet.'
-                : 'No items found.',
-          )
+                  message: widget.report.items.isEmpty
+                      ? 'No inventory data yet.'
+                      : 'No items found.',
+                )
               : _ReportTable(
-            columns: const [
-              _Col('Item', flex: 4),
-              _Col('Stock', flex: 3),
-              _Col('Min', flex: 3),
-              _Col('Status', flex: 4),
-            ],
-            rows: [
-              for (final i in items)
-                [
-                  _cell(i.name),
-                  _cell('${_num(i.stock)} ${i.unit}'),
-                  _cell('${_num(i.min)} ${i.unit}'),
-                  _StatusBadge(status: i.status),
-                ],
-            ],
-          ),
+                  columns: const [
+                    _Col('Item', flex: 4),
+                    _Col('Stock', flex: 3),
+                    _Col('Min', flex: 3),
+                    _Col('Status', flex: 4),
+                  ],
+                  rows: [
+                    for (final i in items)
+                      [
+                        _cell(i.name),
+                        _cell('${_num(i.stock)} ${i.unit}'),
+                        _cell('${_num(i.min)} ${i.unit}'),
+                        _StatusBadge(status: i.status),
+                      ],
+                  ],
+                ),
         ),
       ],
     );
@@ -1054,7 +1269,7 @@ class _BarRow extends StatelessWidget {
 class _EmptyNote extends StatelessWidget {
   const _EmptyNote({
     this.message =
-    'No verified production records found for the selected period.',
+        'No verified production records found for the selected period.',
   });
   final String message;
 
