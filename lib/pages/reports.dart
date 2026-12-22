@@ -15,6 +15,7 @@
 // Open it from the Home Dashboard with:
 //   Navigator.push(context, MaterialPageRoute(builder: (_) => const ReportsPage()));
 
+import 'ai_assistant.dart';
 import 'package:flutter/material.dart';
 
 import '../data/supabase_reports_repository.dart';
@@ -304,14 +305,9 @@ class _ReportsPageState extends State<ReportsPage> {
     if (widget.onAskAi != null) {
       widget.onAskAi!();
     } else {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('AI Assistant is not connected yet.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const AiAssistantPage()),
+      );
     }
   }
 
