@@ -22,7 +22,6 @@ import 'bom.dart';
 import 'inventory.dart';
 import 'production.dart';
 import 'reports.dart';
-import 'tracking.dart';
 import 'verification.dart';
 
 class HomeDashboardPage extends StatelessWidget {
@@ -55,15 +54,6 @@ class HomeDashboardPage extends StatelessWidget {
       accent: AppPalette.warning,
       features: {Feature.verification},
       page: VerificationPage(),
-    ),
-    _Module(
-      title: 'Batch Tracking',
-      subtitle: 'Monitor and trace production batch progress',
-      icon: Icons.track_changes_outlined,
-      tint: AppPalette.tintTeal,
-      accent: Color(0xFF0E7490),
-      features: {Feature.batchTracking},
-      page: BatchTrackingPage(),
     ),
     _Module(
       title: 'Bills of Materials',
