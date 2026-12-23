@@ -1,10 +1,19 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'assistant_tools.dart';
+
+class AiReply {
+  const AiReply(this.text, {this.card});
+  final String text;
+  final Map<String, String>? card;
+}
 
 class ChatTurn {
-  const ChatTurn(this.text, {required this.fromUser});
+  const ChatTurn(this.text, {required this.fromUser, this.card});
+  final Map<String, String>? card;
   final String text;
   final bool fromUser;
 }
@@ -15,70 +24,76 @@ class AiException implements Exception {
   final String message;
 }
 
-// Implementation from OpenRouter
+/// Swap the implementation for tests or another backend.
 abstract class AiService {
-  Future<String> reply(String systemPrompt, List<ChatTurn> history);
+  Future<AiReply> reply(String systemPrompt, List<ChatTurn> history);
 }
 
-/// TESTING ONLY. A key passed with --dart-define ends up inside the app,
-class OpenRouterService implements AiService {
-  static const _key = String.fromEnvironment('OPENROUTER_API_KEY');
-  static const _model = String.fromEnvironment(
-    'OPENROUTER_MODEL',
-    defaultValue: 'google/gemma-4-31b-it:free',
-  );
-
+/// Calls the `ai-chat` Edge Function, which holds the API key (NFR-02).
+class EdgeAiService implements AiService {
   @override
-  Future<String> reply(String systemPrompt, List<ChatTurn> history) async {
-    if (kReleaseMode) {
-      throw const AiException('The assistant is not set up for release yet.');
+  Future<AiReply> reply(String systemPrompt, List<ChatTurn> history) async {
+    final messages = <Map<String, dynamic>>[
+      {'role': 'system', 'content': systemPrompt},
+      // Only the recent turns, to keep requests small.
+      for (final t in history.skip(history.length > 11 ? history.length - 11 : 0))
+        {'role': t.fromUser ? 'user' : 'assistant', 'content': t.text},
+    ];
+    Map<String, String>? card;
+
+    for (var round = 0; round < 4; round++) {
+      final msg = await _complete(messages);
+      final calls = msg['tool_calls'] as List?;
+      if (calls == null || calls.isEmpty) {
+        final text = (msg['content'] as String? ?? '').trim();
+        if (text.isEmpty && card == null) {
+          throw const AiException('The assistant sent an empty reply. Try again.');
+        }
+        return AiReply(text.isEmpty ? 'Here is the batch:' : text, card: card);
+      }
+      messages.add(msg);
+      for (final c in calls) {
+        Object result;
+        try {
+          final raw = c['function']['arguments'] as String?;
+          final out = await runTool(
+            c['function']['name'] as String,
+            raw == null || raw.isEmpty
+                ? {}
+                : jsonDecode(raw) as Map<String, dynamic>,
+          );
+          result = out.data;
+          card = out.card ?? card;
+        } catch (e) {
+          debugPrint('Assistant tool failed: $e');
+          result = {'error': 'Query failed'};
+        }
+        messages.add({
+          'role': 'tool',
+          'tool_call_id': c['id'],
+          'content': jsonEncode(result),
+        });
+      }
     }
-    if (_key.isEmpty) {
-      throw const AiException(
-        'No API key. Run with --dart-define=OPENROUTER_API_KEY=...',
-      );
-    }
-    final http.Response res;
+    throw const AiException('Could not finish that question. Try rephrasing it.');
+  }
+
+  Future<Map<String, dynamic>> _complete(List<Map<String, dynamic>> messages) async {
     try {
-      res = await http
-          .post(
-            Uri.parse('https://openrouter.ai/api/v1/chat/completions'),
-            headers: {
-              'Authorization': 'Bearer $_key',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({
-              // OpenRouter tries these in order.
-              'models': <String>{_model, 'openrouter/free'}.toList(),
-              'messages': [
-                {'role': 'system', 'content': systemPrompt},
-                for (final t in history)
-                  {
-                    'role': t.fromUser ? 'user' : 'assistant',
-                    'content': t.text,
-                  },
-              ],
-            }),
-          )
+      final res = await Supabase.instance.client.functions
+          .invoke('ai-chat', body: {'messages': messages, 'tools': assistantTools})
           .timeout(const Duration(seconds: 45));
-    } catch (_) {
-      throw const AiException(
-        'Could not reach the assistant. Check your connection and try again.',
-      );
+      return res.data['choices'][0]['message'] as Map<String, dynamic>;
+    } on FunctionException catch (e) {
+      debugPrint('ai-chat failed: ${e.status} ${e.details}');
+      if (e.status == 401) throw const AiException('Please log in again.');
+      if (e.status == 429) {
+        throw const AiException('AI limit reached. Wait a moment and try again.');
+      }
+      throw AiException('The assistant returned error ${e.status}.');
+    } catch (e) {
+      debugPrint('ai-chat failed: $e');
+      throw const AiException('Could not reach the assistant. Try again.');
     }
-    if (res.statusCode == 429) {
-      throw const AiException(
-        'Free model limit reached. Wait a minute and try again.',
-      );
-    }
-    if (res.statusCode != 200) {
-      throw AiException('The assistant returned error ${res.statusCode}.');
-    }
-    try {
-      final data = jsonDecode(utf8.decode(res.bodyBytes));
-      final text = (data['choices'][0]['message']['content'] as String).trim();
-      if (text.isNotEmpty) return text;
-    } catch (_) {}
-    throw const AiException('The assistant sent an empty reply. Try again.');
   }
 }

@@ -1,89 +1,54 @@
+// EyeFlow – Placeholder for modules that are not built yet (e.g. Batch
+// Tracking). Shows the module name with a clear "coming soon" empty state
+// instead of a blank screen.
+
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+import '../widgets/app_shell.dart';
+
 class PlaceholderPage extends StatelessWidget {
-  const PlaceholderPage({super.key, required this.title});
+  const PlaceholderPage({
+    super.key,
+    required this.title,
+    this.icon = Icons.construction_outlined,
+    this.message =
+        'This module is on the way. It will appear here once it is released.',
+  });
 
   final String title;
+  final IconData icon;
+  final String message;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF1C1C1E),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 430),
-          child: ColoredBox(
-            color: const Color(0xFFF6F7FB),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ColoredBox(
-                  color: Colors.black,
-                  child: SafeArea(
-                    bottom: false,
-                    child: SizedBox(
-                      height: 56,
-                      child: Row(
-                        children: [
-                          IconButton(
-                            tooltip: 'Back',
-                            onPressed: () => Navigator.of(context).maybePop(),
-                            icon: const Icon(
-                              Icons.arrow_back,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const Expanded(
-                            child: Center(child: _EyeFlowWordmark()),
-                          ),
-                          const SizedBox(width: 48),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                  child: Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 20,
-                      height: 1.1,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.2,
-                      color: Color(0xFF1A1D26),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EyeFlowWordmark extends StatelessWidget {
-  const _EyeFlowWordmark();
-
-  @override
-  Widget build(BuildContext context) {
-    return RichText(
-      text: const TextSpan(
-        style: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 1.4,
-        ),
+    return EyeFlowScaffold(
+      header: const EyeFlowHeader(showBack: true),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextSpan(
-            text: 'EYE ',
-            style: TextStyle(color: Colors.white),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpace.gutter,
+              AppSpace.xxl,
+              AppSpace.gutter,
+              0,
+            ),
+            child: SectionHeading(title: title),
           ),
-          TextSpan(
-            text: 'FLOW',
-            style: TextStyle(color: Color(0xFFFF1A1A)),
+          Expanded(
+            child: FadeSlideIn(
+              child: AppEmptyState(
+                icon: icon,
+                title: 'Coming soon',
+                message: message,
+                action: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                  label: const Text('BACK TO DASHBOARD'),
+                ),
+              ),
+            ),
           ),
         ],
       ),

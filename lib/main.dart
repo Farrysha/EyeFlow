@@ -1,10 +1,16 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'database/offline_database.dart';
 import 'pages/home.dart';
 import 'pages/login.dart';
 import 'providers/auth_provider.dart';
+import 'providers/sync_provider.dart';
+import 'services/sync/sync_service.dart';
+import 'theme/app_theme.dart';
 
 // Pass at build time: --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_PUBLISHABLE_KEY=...
 // The anon key is public by design (RLS protects data). Never embed a
@@ -14,13 +20,39 @@ const _supabaseAnonKey = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Light icons on the dark EyeFlow header; transparent bars so the header
+  // colour runs edge to edge.
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: AppPalette.canvas,
+      systemNavigationBarIconBrightness: Brightness.dark,
+    ),
+  );
+
+  // Initialize persistent local storage before repositories/providers start.
+  if (!kIsWeb) {
+    await OfflineDatabase.instance.initialize();
+  }
+
   await Supabase.initialize(
     url: _supabaseUrl,
     publishableKey: _supabaseAnonKey,
   );
   runApp(
-    ChangeNotifierProvider(
-      create: (_) => AuthProvider()..restoreSession(),
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(
+          create: (_) => AuthProvider()..restoreSession(),
+        ),
+        if (!kIsWeb)
+          ChangeNotifierProvider(
+            create: (_) => SyncProvider(SyncService()),
+          ),
+      ],
       child: const EyeFlowApp(),
     ),
   );
@@ -34,19 +66,31 @@ class EyeFlowApp extends StatelessWidget {
     return MaterialApp(
       title: 'EYE FLOW',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF6F7FB),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFF1A1A),
-          brightness: Brightness.light,
-        ),
-        fontFamily: 'Roboto',
-      ),
+      // Single source of truth for the look of every page (theme/app_theme.dart).
+      theme: AppTheme.light(),
+      // Keep text legible if the device is set to a very large font scale.
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(
+            textScaler: media.textScaler.clamp(
+              minScaleFactor: 0.9,
+              maxScaleFactor: 1.3,
+            ),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       // FR-01: logged out -> LoginPage, logged in -> role-filtered dashboard.
+      // The swap is cross-faded so sign-in doesn't feel like a hard cut.
       home: Consumer<AuthProvider>(
-        builder: (context, auth, _) =>
-            auth.isLoggedIn ? const HomeDashboardPage() : const LoginPage(),
+        builder: (context, auth, _) => AnimatedSwitcher(
+          duration: AppMotion.slow,
+          switchInCurve: AppMotion.curve,
+          child: auth.isLoggedIn
+              ? const HomeDashboardPage(key: ValueKey('dashboard'))
+              : const LoginPage(key: ValueKey('login')),
+        ),
       ),
     );
   }
