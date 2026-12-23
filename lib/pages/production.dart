@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 
 import '../data/production_repository.dart';
 import '../models/models.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_shell.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -17,16 +19,16 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 // Theme / constants
 // ─────────────────────────────────────────────────────────────────────────────
 class AppColors {
-  static const red = Color(0xFFD01C1C);
-  static const redSoft = Color(0xFFFFF1F1);
-  static const redBorder = Color(0xFFE8A0A0);
-  static const background = Color(0xFFF4F6FB);
-  static const card = Colors.white;
-  static const cardBorder = Color(0xFFDDE3F0);
-  static const field = Color(0xFFF3F5FA);
-  static const textDark = Color(0xFF151B2E);
-  static const textGrey = Color(0xFF8A93A6);
-  static const stepIdle = Color(0xFFD5D8DE);
+  static const red = AppPalette.brand;
+  static const redSoft = AppPalette.brandSoft;
+  static const redBorder = AppPalette.brandBorder;
+  static const background = AppPalette.canvas;
+  static const card = AppPalette.surface;
+  static const cardBorder = AppPalette.line;
+  static const field = AppPalette.field;
+  static const textDark = AppPalette.ink;
+  static const textGrey = AppPalette.muted;
+  static const stepIdle = AppPalette.line;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -609,7 +611,7 @@ class _ProductionPageState extends State<ProductionPage> {
       backgroundColor: AppColors.background,
       body: Column(
         children: [
-          const _EyeFlowHeader(),
+          const EyeFlowHeader(showBack: true),
           Expanded(
             child: GestureDetector(
               onTap: () => FocusScope.of(context).unfocus(),
@@ -1091,61 +1093,6 @@ BoxDecoration _fieldDecoration() => BoxDecoration(
   color: AppColors.field,
   borderRadius: BorderRadius.circular(10),
 );
-
-class _EyeFlowHeader extends StatelessWidget {
-  const _EyeFlowHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: Colors.black,
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: 56,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-              ),
-              const Expanded(child: Center(child: _EyeFlowWordmark())),
-              const SizedBox(width: 48),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EyeFlowWordmark extends StatelessWidget {
-  const _EyeFlowWordmark();
-
-  @override
-  Widget build(BuildContext context) {
-    return RichText(
-      text: const TextSpan(
-        style: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 1.4,
-        ),
-        children: [
-          TextSpan(
-            text: 'EYE ',
-            style: TextStyle(color: Colors.white),
-          ),
-          TextSpan(
-            text: 'FLOW',
-            style: TextStyle(color: Color(0xFFFF1A1A)),
-          ),
-        ],
-      ),
-    );
-  }
-}
 
 class _SectionCard extends StatelessWidget {
   const _SectionCard({required this.title, required this.child});

@@ -1,43 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../../constants/inventory_theme.dart';
+import '../app_shell.dart';
 
+/// Kept as a named widget because the inventory pages use it, but the bar
+/// itself is now the shared one so every screen matches.
 class InventoryHeader extends StatelessWidget {
   const InventoryHeader({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return const ColoredBox(
-      color: Colors.black,
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: 56,
-          child: Center(
-            child: Text.rich(
-              TextSpan(
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.2,
-                ),
-                children: [
-                  TextSpan(
-                    text: 'EYE ',
-                    style: TextStyle(color: Colors.white),
-                  ),
-                  TextSpan(
-                    text: 'FLOW',
-                    style: TextStyle(color: Color(0xFFFF1A1A)),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const EyeFlowHeader();
 }
 
 class InventoryTitleBar extends StatelessWidget {

@@ -6,6 +6,8 @@
 // Accessible by Management
 //
 import 'package:flutter/material.dart';
+
+import '../theme/app_theme.dart';
 import 'package:provider/provider.dart';
 
 import '../models/models.dart';
@@ -49,7 +51,7 @@ class _BomViewState extends State<_BomView> {
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.black,
+        backgroundColor: AppPalette.shell,
         foregroundColor: Colors.white,
         centerTitle: true,
         title: const Text.rich(
@@ -62,7 +64,7 @@ class _BomViewState extends State<_BomView> {
               ),
               TextSpan(
                 text: 'FLOW',
-                style: TextStyle(color: Color(0xFFFF1A1A)),
+                style: TextStyle(color: AppPalette.brand),
               ),
             ],
           ),
