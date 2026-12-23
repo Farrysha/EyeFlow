@@ -20,17 +20,19 @@ import 'ai_assistant.dart';
 import 'package:flutter/material.dart';
 
 import '../data/supabase_reports_repository.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_shell.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Colours (private to this file)
 // ─────────────────────────────────────────────────────────────────────────────
 class _C {
-  static const red = Color(0xFFC0120C);
-  static const black = Colors.black;
-  static const track = Color(0xFFEBEBEB);
-  static const zebra = Color(0xFFEDEDED);
-  static const grey = Color(0xFF707070);
-  static const lightGrey = Color(0xFFBDBDBD);
+  static const red = AppPalette.brand;
+  static const black = AppPalette.ink;
+  static const track = AppPalette.lineSoft;
+  static const zebra = AppPalette.field;
+  static const grey = AppPalette.muted;
+  static const lightGrey = AppPalette.faint;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -453,10 +455,10 @@ class _ReportsPageState extends State<ReportsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: AppPalette.canvas,
       body: Column(
         children: [
-          const _EyeFlowHeader(),
+          const EyeFlowHeader(showBack: true),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
@@ -1021,61 +1023,6 @@ class _FutureBody<T> extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 // Reusable widgets
 // ─────────────────────────────────────────────────────────────────────────────
-class _EyeFlowHeader extends StatelessWidget {
-  const _EyeFlowHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: Colors.black,
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: 56,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-              ),
-              const Expanded(child: Center(child: _EyeFlowWordmark())),
-              const SizedBox(width: 48),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EyeFlowWordmark extends StatelessWidget {
-  const _EyeFlowWordmark();
-
-  @override
-  Widget build(BuildContext context) {
-    return RichText(
-      text: const TextSpan(
-        style: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 1.4,
-        ),
-        children: [
-          TextSpan(
-            text: 'EYE ',
-            style: TextStyle(color: Colors.white),
-          ),
-          TextSpan(
-            text: 'FLOW',
-            style: TextStyle(color: Color(0xFFFF1A1A)),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _TabButton extends StatelessWidget {
   const _TabButton({
     required this.label,

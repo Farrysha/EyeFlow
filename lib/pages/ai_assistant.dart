@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../data/assistant_sample_data.dart';
 import '../services/ai_service.dart';
+import '../theme/app_theme.dart';
 
-const _red = Color(0xFFC0120C);
-const _grey = Color(0xFF8A8A8A);
+const _red = AppPalette.brand;
+const _grey = AppPalette.muted;
 const _greeting =
     'Hi! I am your EyeFlow assistant. Ask me about batches, stock levels or costs.';
 final _batchTag = RegExp(r'\[\[BATCH:\s*([A-Za-z0-9-]+)\s*\]\]');
@@ -74,7 +75,7 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
-        backgroundColor: Colors.black,
+        backgroundColor: AppPalette.shell,
         centerTitle: true,
         leading: IconButton(
           tooltip: 'Back',

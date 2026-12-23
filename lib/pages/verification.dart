@@ -20,23 +20,25 @@ import '../models/verification_models.dart';
 import '../providers/auth_provider.dart';
 import '../providers/verification_provider.dart';
 import '../services/verification_repository.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_shell.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Palette — matches UI-04 (production.dart) so the two screens look like one app
 // ─────────────────────────────────────────────────────────────────────────────
 class _C {
-  static const red = Color(0xFFD01C1C);
-  static const redSoft = Color(0xFFFFF1F1);
-  static const background = Color(0xFFF4F6FB);
-  static const card = Colors.white;
-  static const cardBorder = Color(0xFFDDE3F0);
-  static const field = Color(0xFFF3F5FA);
-  static const textDark = Color(0xFF151B2E);
-  static const textGrey = Color(0xFF8A93A6);
-  static const green = Color(0xFF1E8E3E);
-  static const greenSoft = Color(0xFFE8F5EC);
-  static const amber = Color(0xFF9A6700);
-  static const amberSoft = Color(0xFFFFF4D4);
+  static const red = AppPalette.brand;
+  static const redSoft = AppPalette.brandSoft;
+  static const background = AppPalette.canvas;
+  static const card = AppPalette.surface;
+  static const cardBorder = AppPalette.line;
+  static const field = AppPalette.field;
+  static const textDark = AppPalette.ink;
+  static const textGrey = AppPalette.muted;
+  static const green = AppPalette.success;
+  static const greenSoft = AppPalette.successSoft;
+  static const amber = AppPalette.warning;
+  static const amberSoft = AppPalette.warningSoft;
 }
 
 Color _statusColor(VerificationStatus s) => switch (s) {
@@ -113,7 +115,7 @@ class _VerificationViewState extends State<_VerificationView> {
       backgroundColor: _C.background,
       body: Column(
         children: [
-          const _EyeFlowHeader(),
+          const EyeFlowHeader(showBack: true),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -264,7 +266,7 @@ class _RecordDetailPage extends StatelessWidget {
       backgroundColor: _C.background,
       body: Column(
         children: [
-          const _EyeFlowHeader(),
+          const EyeFlowHeader(showBack: true),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
@@ -1151,56 +1153,6 @@ class _Notice extends StatelessWidget {
               ),
             ],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _EyeFlowHeader extends StatelessWidget {
-  const _EyeFlowHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: Colors.black,
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: 56,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: 'Back',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-              ),
-              const Expanded(
-                child: Center(
-                  child: Text.rich(
-                    TextSpan(
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.4,
-                      ),
-                      children: [
-                        TextSpan(
-                          text: 'EYE ',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                        TextSpan(
-                          text: 'FLOW',
-                          style: TextStyle(color: Color(0xFFFF1A1A)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 48),
-            ],
-          ),
         ),
       ),
     );
