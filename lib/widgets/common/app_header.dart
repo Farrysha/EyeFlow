@@ -15,7 +15,7 @@ class EyeFlowWordmark extends StatelessWidget {
     super.key,
     this.size = 20,
     this.baseColor = Colors.white,
-    this.accentColor = AppColor.brandBright,
+    this.accentColor = AppPalette.brand,
   });
 
   final double size;
@@ -33,8 +33,14 @@ class EyeFlowWordmark extends StatelessWidget {
           height: 1.1,
         ),
         children: [
-          TextSpan(text: 'EYE ', style: TextStyle(color: baseColor)),
-          TextSpan(text: 'FLOW', style: TextStyle(color: accentColor)),
+          TextSpan(
+            text: 'EYE ',
+            style: TextStyle(color: baseColor),
+          ),
+          TextSpan(
+            text: 'FLOW',
+            style: TextStyle(color: accentColor),
+          ),
         ],
       ),
       textAlign: TextAlign.center,
@@ -72,7 +78,7 @@ class EyeFlowHeader extends StatelessWidget implements PreferredSizeWidget {
     final trailingWidth = actions.isEmpty ? 48.0 : null;
 
     return Material(
-      color: AppColor.shell,
+      color: AppPalette.shell,
       child: SafeArea(
         bottom: false,
         child: SizedBox(
@@ -94,7 +100,7 @@ class EyeFlowHeader extends StatelessWidget implements PreferredSizeWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    const EyeFlowWordmark(size: 20),
+                    EyeFlowWordmark(size: 20),
                     if (subtitle != null) ...[
                       const SizedBox(height: 2),
                       Text(

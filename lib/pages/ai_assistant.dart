@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../data/assistant_sample_data.dart';
 import '../services/ai_service.dart';
 import '../theme/app_theme.dart';
 
@@ -8,7 +7,10 @@ const _red = AppPalette.brand;
 const _grey = AppPalette.muted;
 const _greeting =
     'Hi! I am your EyeFlow assistant. Ask me about batches, stock levels or costs.';
-final _batchTag = RegExp(r'\[\[BATCH:\s*([A-Za-z0-9-]+)\s*\]\]');
+const _prompt =
+    'You are the EyeFlow assistant for a bakery. '
+    'Answer in short plain text, no Markdown. Get every figure from the tools, '
+    'never guess. If the tools do not return it, say you do not have it.';
 
 class AiAssistantPage extends StatefulWidget {
   const AiAssistantPage({super.key, this.service});
@@ -20,7 +22,7 @@ class AiAssistantPage extends StatefulWidget {
 }
 
 class _AiAssistantPageState extends State<AiAssistantPage> {
-  late final AiService _ai = widget.service ?? OpenRouterService();
+  late final AiService _ai = widget.service ?? EdgeAiService();
   final _input = TextEditingController();
   final List<ChatTurn> _turns = [];
   bool _busy = false;
@@ -47,8 +49,8 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       _error = null;
     });
     try {
-      final answer = await _ai.reply(assistantPrompt(), List.of(_turns));
-      _turns.add(ChatTurn(answer, fromUser: false));
+      final answer = await _ai.reply(_prompt, List.of(_turns));
+      _turns.add(ChatTurn(answer.text, fromUser: false, card: answer.card));
     } on AiException catch (e) {
       _error = e.message;
     } catch (_) {
@@ -66,7 +68,9 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
       if (_error != null)
         Row(
           children: [
-            Expanded(child: Text(_error!, style: const TextStyle(color: _red))),
+            Expanded(
+              child: Text(_error!, style: const TextStyle(color: _red)),
+            ),
             TextButton(onPressed: _send, child: const Text('Retry')),
           ],
         ),
@@ -92,8 +96,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
           children: [
             const SizedBox(height: 12),
             const _Wordmark(size: 28, base: Colors.black, suffix: ' AI'),
-            const Text('Ask about batches, stock & costs',
-                style: TextStyle(color: _grey)),
+            const Text(
+              'Ask about batches, stock & costs',
+              style: TextStyle(color: _grey),
+            ),
             // Reversed so the newest message stays in view.
             Expanded(
               child: ListView(
@@ -107,13 +113,18 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
               padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Row(
                 children: [
-                  for (final q in ['Low stock items', 'Todays batches', 'Highest wastage'])
+                  for (final q in [
+                    'Low stock items',
+                    'Todays batches',
+                    'Highest wastage',
+                  ])
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: OutlinedButton(
                         onPressed: _busy ? null : () => _ask(q),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: _red,
+                          minimumSize: const Size(0, 54),
                           side: const BorderSide(color: _red),
                           shape: const RoundedRectangleBorder(),
                         ),
@@ -142,8 +153,13 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
             width: 58,
             color: _red,
             alignment: Alignment.center,
-            child: const Text('ASK',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+            child: const Text(
+              'ASK',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
           ),
           Expanded(
             child: TextField(
@@ -153,7 +169,10 @@ class _AiAssistantPageState extends State<AiAssistantPage> {
               decoration: const InputDecoration(
                 hintText: 'Type your question...',
                 border: InputBorder.none,
-                contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 14,
+                ),
               ),
             ),
           ),
@@ -181,10 +200,17 @@ class _Wordmark extends StatelessWidget {
   Widget build(BuildContext context) {
     return Text.rich(
       TextSpan(
-        style: TextStyle(fontSize: size, fontWeight: FontWeight.w900, color: base),
+        style: TextStyle(
+          fontSize: size,
+          fontWeight: FontWeight.w900,
+          color: base,
+        ),
         children: [
           const TextSpan(text: 'EYE '),
-          TextSpan(text: 'FLOW$suffix', style: const TextStyle(color: _red)),
+          TextSpan(
+            text: 'FLOW$suffix',
+            style: const TextStyle(color: _red),
+          ),
         ],
       ),
     );
@@ -197,19 +223,14 @@ class _Bubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final id = turn.fromUser
-        ? null
-        : _batchTag.firstMatch(turn.text)?.group(1)?.toUpperCase();
-    final batch = sampleBatches[id];
-    var text = turn.fromUser ? turn.text : turn.text.replaceAll(_batchTag, '').trim();
-    if (text.isEmpty) {
-      text = batch != null ? 'Here is batch $id:' : 'I could not find that batch.';
-    }
+    final batch = turn.card;
 
     return Align(
       alignment: turn.fromUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.75),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.75,
+        ),
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(12),
         color: turn.fromUser ? _red : Colors.black,
@@ -217,7 +238,7 @@ class _Bubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(text, style: const TextStyle(color: Colors.white)),
+            Text(turn.text, style: const TextStyle(color: Colors.white)),
             if (batch != null)
               Container(
                 margin: const EdgeInsets.only(top: 8),
@@ -233,12 +254,21 @@ class _Bubble extends StatelessWidget {
                         children: [
                           SizedBox(
                             width: 90,
-                            child: Text(e.key,
-                                style: const TextStyle(fontSize: 11, color: _grey)),
+                            child: Text(
+                              e.key,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: _grey,
+                              ),
+                            ),
                           ),
                           Expanded(
-                            child: Text(e.value,
-                                style: const TextStyle(fontWeight: FontWeight.w700)),
+                            child: Text(
+                              e.value,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                           ),
                         ],
                       ),

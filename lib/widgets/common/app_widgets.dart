@@ -130,13 +130,13 @@ class AppTextField extends StatelessWidget {
         // Field label sits above the box rather than floating inside it —
         // easier to scan, and it keeps the box height constant.
         Padding(
-          padding: const EdgeInsets.only(left: 2, bottom: AppSpacing.sm),
+          padding: const EdgeInsets.only(left: 2, bottom: AppSpace.sm),
           child: Text(
             label,
             style: const TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: AppColor.inkSoft,
+              color: AppPalette.inkSoft,
               letterSpacing: 0.1,
             ),
           ),
@@ -155,10 +155,10 @@ class AppTextField extends StatelessWidget {
           enableSuggestions: !obscureText,
           style: const TextStyle(
             fontSize: 15.5,
-            color: AppColor.ink,
+            color: AppPalette.ink,
             fontWeight: FontWeight.w500,
           ),
-          cursorColor: AppColor.brand,
+          cursorColor: AppPalette.brand,
           decoration: InputDecoration(
             hintText: hint,
             prefixIcon: prefixIcon == null ? null : Icon(prefixIcon, size: 20),
@@ -192,9 +192,7 @@ class PasswordVisibilityToggle extends StatelessWidget {
         transitionBuilder: (child, animation) =>
             ScaleTransition(scale: animation, child: child),
         child: Icon(
-          obscured
-              ? Icons.visibility_outlined
-              : Icons.visibility_off_outlined,
+          obscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
           key: ValueKey<bool>(obscured),
           size: 20,
         ),
@@ -293,7 +291,7 @@ class _PrimaryButtonState extends State<PrimaryButton> {
                           ),
                         ),
                         if (widget.icon != null) ...[
-                          const SizedBox(width: AppSpacing.sm),
+                          const SizedBox(width: AppSpace.sm),
                           Icon(widget.icon, size: 18),
                         ],
                       ],
@@ -329,7 +327,7 @@ class SecondaryButton extends StatelessWidget {
         children: [
           if (icon != null) ...[
             Icon(icon, size: 18),
-            const SizedBox(width: AppSpacing.sm),
+            const SizedBox(width: AppSpace.sm),
           ],
           Text(label),
         ],
@@ -348,7 +346,7 @@ class AppCard extends StatelessWidget {
   const AppCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(AppSpacing.lg),
+    this.padding = const EdgeInsets.all(AppSpace.lg),
     this.onTap,
     this.color,
     this.borderColor,
@@ -366,18 +364,18 @@ class AppCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final decorated = Container(
       decoration: BoxDecoration(
-        color: color ?? AppColor.surface,
-        borderRadius: AppRadius.card,
-        border: Border.all(color: borderColor ?? AppColor.line),
+        color: color ?? AppPalette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: borderColor ?? AppPalette.line),
         boxShadow: elevated ? AppShadow.card : null,
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: AppRadius.card,
+        borderRadius: BorderRadius.circular(AppRadius.card),
         child: onTap == null
             ? Padding(padding: padding, child: child)
             : InkWell(
-                borderRadius: AppRadius.card,
+                borderRadius: BorderRadius.circular(AppRadius.card),
                 onTap: onTap,
                 child: Padding(padding: padding, child: child),
               ),
@@ -397,7 +395,7 @@ class SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.md, left: 2),
+      padding: const EdgeInsets.only(bottom: AppSpace.md, left: 2),
       child: Row(
         children: [
           Expanded(
@@ -407,7 +405,7 @@ class SectionLabel extends StatelessWidget {
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 1.1,
-                color: AppColor.muted,
+                color: AppPalette.muted,
               ),
             ),
           ),
@@ -435,23 +433,23 @@ class AppBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final (bg, fg, defaultIcon) = switch (tone) {
       AppBannerTone.error => (
-        AppColor.dangerSoft,
-        AppColor.danger,
+        AppPalette.dangerSoft,
+        AppPalette.danger,
         Icons.error_outline_rounded,
       ),
       AppBannerTone.warning => (
-        AppColor.warningSoft,
-        AppColor.warning,
+        AppPalette.warningSoft,
+        AppPalette.warning,
         Icons.warning_amber_rounded,
       ),
       AppBannerTone.success => (
-        AppColor.successSoft,
-        AppColor.success,
+        AppPalette.successSoft,
+        AppPalette.success,
         Icons.check_circle_outline_rounded,
       ),
       AppBannerTone.info => (
-        AppColor.infoSoft,
-        AppColor.info,
+        AppPalette.infoSoft,
+        AppPalette.info,
         Icons.info_outline_rounded,
       ),
     };
@@ -459,19 +457,19 @@ class AppBanner extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
-        vertical: AppSpacing.md,
+        horizontal: AppSpace.md,
+        vertical: AppSpace.md,
       ),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: AppRadius.input,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
         border: Border.all(color: fg.withValues(alpha: 0.22)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(icon ?? defaultIcon, size: 18, color: fg),
-          const SizedBox(width: AppSpacing.sm + 2),
+          const SizedBox(width: AppSpace.sm + 2),
           Expanded(
             child: Text(
               message,
