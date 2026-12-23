@@ -229,12 +229,12 @@ void main() {
 
     await tester.tap(find.text('Finish review'));
     await tester.pumpAndSettle();
-    expect(find.text('Ingredients'), findsOneWidget);
+    expect(find.text('Ingredient Inventory'), findsOneWidget);
     expect(
       find.text('Invoice reviewed. No stock changes were applied.'),
       findsOneWidget,
     );
-    expect(find.text('4 Item'), findsOneWidget);
+    expect(find.text('4'), findsWidgets);
   });
 
   testWidgets('Similar invoice names match stock and unmatched items are new', (
@@ -345,17 +345,18 @@ void main() {
     await tester.tap(find.text('Receive stock'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Ingredients'), findsOneWidget);
+    expect(find.text('Ingredient Inventory'), findsOneWidget);
     expect(
       find.text(
         'Fine White Sugar received. Instant Dry Yeast (500g Pack) added as a new product.',
       ),
       findsOneWidget,
     );
-    expect(find.text('5 Item'), findsOneWidget);
+    expect(find.text('5'), findsWidgets);
     expect(find.text('18 sacks'), findsWidgets);
     expect(find.text('2 sacks'), findsWidgets);
-    expect(find.text('Instant Dry Yeast (500g Pack) · INV-9'), findsOneWidget);
+    expect(find.text('Instant Dry Yeast (500g Pack)'), findsWidgets);
+    expect(find.textContaining('INV-9'), findsWidgets);
     expect(find.text('3 packs'), findsOneWidget);
   });
 
@@ -403,9 +404,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('42 sacks'), findsOneWidget);
-    expect(find.text('wheat flour (20kg) · INV-20KG'), findsOneWidget);
+    expect(find.text('wheat flour (20kg)'), findsWidgets);
+    expect(find.textContaining('INV-20KG'), findsWidgets);
     expect(find.text('20 kg'), findsWidgets);
-    expect(find.text('5 Item'), findsOneWidget);
+    expect(find.text('5'), findsWidgets);
   });
 
   testWidgets('The same invoice number cannot update stock twice', (
@@ -526,7 +528,7 @@ void main() {
     await tester.tap(find.text('Receive stock'));
     await tester.pumpAndSettle();
     expect(find.text('20 sacks'), findsWidgets);
-    expect(find.text('4 Item'), findsOneWidget);
+    expect(find.text('4'), findsWidgets);
   });
 
   testWidgets('OCR review accepts dairy stock values', (

@@ -130,7 +130,7 @@ InvoiceReceivePlan planInvoiceReceive({
               updatedAt: DateTime.now(),
               batchLot: batchLot,
               expiry: expiry,
-              sku: batchLot,
+              sku: template.sku,
               qtyReceived: item.quantity ?? 0,
               supplier: (result.invoice.supplierName ?? '').trim().isEmpty
                   ? template.supplier
@@ -148,7 +148,7 @@ InvoiceReceivePlan planInvoiceReceive({
       InventoryStockItem(
         name: name,
         packLabel: unit,
-        sku: batchLot,
+        sku: '',
         category: 'Dry Ingredients',
         quantity: item.quantity ?? 0,
         unit: unit,

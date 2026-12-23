@@ -7,12 +7,17 @@ import '../../models/invoice_scan.dart';
 import '../../models/stock_receive.dart';
 import '../../services/inventory_store.dart';
 import '../../services/invoice_scan_service.dart';
+import '../../utils/inventory_categories.dart';
+import '../../utils/inventory_query.dart';
 import '../../utils/inventory_stock_ops.dart';
 import '../../utils/product_image.dart';
-import '../../widgets/inventory/ingredient_card.dart';
+import '../../widgets/app_shell.dart';
+import '../../widgets/inventory/ingredient_detail_sheet.dart';
+import '../../widgets/inventory/ingredient_table.dart';
 import '../../widgets/inventory/inventory_action_bar.dart';
 import '../../widgets/inventory/inventory_header.dart';
 import '../../widgets/inventory/inventory_stats.dart';
+import '../../widgets/inventory/inventory_toolbar.dart';
 import '../../widgets/inventory/invoice_scan_sheet.dart';
 import '../../widgets/inventory/receive_ingredient_sheet.dart';
 import '../invoice_review.dart';
@@ -40,12 +45,29 @@ class _InventoryPageState extends State<InventoryPage> {
   bool _loading = true;
   bool _openedInitialReview = false;
   String? _loadError;
+  final TextEditingController _search = TextEditingController();
+  String _category = '';
+  InventoryStockFilter _filter = InventoryStockFilter.all;
+  InventorySort _sort = InventorySort.nameAsc;
 
   int get _productCount => inventoryProductCount(_items);
 
   int get _lowStockCount => inventoryLowStockCount(_items);
 
-  List<InventoryStockItem> get _sortedItems => sortedInventoryLots(_items);
+  int get _inStockCount => inventoryInStockCount(_items);
+
+  int get _outOfStockCount => inventoryOutOfStockCount(_items);
+
+  List<String> get _categories =>
+      mergeInventoryCategories(inventoryCategories(_items));
+
+  List<InventoryStockItem> get _visibleItems => queryInventoryLots(
+    items: _items,
+    search: _search.text,
+    filter: _filter,
+    category: _category,
+    sort: _sort,
+  );
 
   Future<void> _adjustQuantity(InventoryStockItem item, double delta) async {
     final index = inventoryLotIndex(
@@ -71,6 +93,12 @@ class _InventoryPageState extends State<InventoryPage> {
     super.initState();
     _store = widget.store ?? SupabaseInventoryStore();
     _loadStock();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
   }
 
   Future<void> _loadStock() async {
@@ -153,7 +181,10 @@ class _InventoryPageState extends State<InventoryPage> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) => ReceiveIngredientSheet(imageUrlFor: _store.imageUrl),
+      builder: (context) => ReceiveIngredientSheet(
+        imageUrlFor: _store.imageUrl,
+        categories: _categories,
+      ),
     );
     if (result == null || !mounted) return;
     final received = result.item;
@@ -203,6 +234,7 @@ class _InventoryPageState extends State<InventoryPage> {
       builder: (context) => ReceiveIngredientSheet(
         item: item,
         imageUrlFor: _store.imageUrl,
+        categories: _categories,
       ),
     );
     if (result == null || !mounted) return;
@@ -496,42 +528,108 @@ class _InventoryPageState extends State<InventoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: inventoryPage,
-      body: Stack(
+    return EyeFlowScaffold(
+      header: const InventoryHeader(),
+      child: Stack(
         children: [
           Column(
             children: [
-              const InventoryHeader(),
               InventoryTitleBar(onBack: () => Navigator.of(context).maybePop()),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
                   children: [
+                    const Text(
+                      'Manage and monitor your ingredient stock.',
+                      style: TextStyle(color: inventoryMuted, height: 1.35),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _scanning ? null : _receiveIngredients,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: inventoryGreen,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(0, 48),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: const Icon(Icons.add, size: 18),
+                        label: const Text(
+                          'Add Ingredient',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         Expanded(
                           child: InventoryStatCard(
-                            label: 'Total ingredients',
-                            value: '$_productCount Item',
+                            label: 'Total Ingredients',
+                            value: '$_productCount',
                             icon: Icons.inventory_2_outlined,
                             iconColor: inventoryGreen,
-                            valueColor: inventoryGreenDark,
-                            background: inventoryMint,
+                            valueColor: inventoryInk,
+                            background: Colors.white,
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: InventoryStatCard(
-                            label: 'Low Stock',
-                            value: '$_lowStockCount Item',
-                            icon: Icons.warning_amber_rounded,
-                            iconColor: inventoryLow,
-                            valueColor: inventoryLow,
-                            background: const Color(0xFFFFF1F1),
+                            label: 'In Stock',
+                            value: '$_inStockCount',
+                            icon: Icons.check_circle_outline,
+                            iconColor: inventoryGreen,
+                            valueColor: inventoryGreenDark,
+                            background: Colors.white,
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InventoryStatCard(
+                            label: 'Low Stock',
+                            value: '$_lowStockCount',
+                            icon: Icons.warning_amber_rounded,
+                            iconColor: const Color(0xFFC2410C),
+                            valueColor: const Color(0xFFC2410C),
+                            background: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: InventoryStatCard(
+                            label: 'Out of Stock',
+                            value: '$_outOfStockCount',
+                            icon: Icons.remove_shopping_cart_outlined,
+                            iconColor: inventoryLow,
+                            valueColor: inventoryLow,
+                            background: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    InventoryToolbar(
+                      searchController: _search,
+                      category: _category,
+                      categories: _categories,
+                      filter: _filter,
+                      sort: _sort,
+                      onSearchChanged: (_) => setState(() {}),
+                      onClearSearch: () {
+                        _search.clear();
+                        setState(() {});
+                      },
+                      onCategoryChanged: (value) => setState(() => _category = value),
+                      onFilterChanged: (value) => setState(() => _filter = value),
+                      onSortChanged: (value) => setState(() => _sort = value),
                     ),
                     const SizedBox(height: 14),
                     if (_loading)
@@ -569,24 +667,36 @@ class _InventoryPageState extends State<InventoryPage> {
                           ),
                         ),
                       )
-                    else
-                      for (final item in _sortedItems) ...[
-                        IngredientCard(
-                          item: item,
-                          imageUrl: _store.imageUrl(item.imagePath),
-                          lowStock: isInventoryProductLowStock(_items, item.name),
-                          onEdit: () => _editItem(item),
-                          onRemove: () => _removeItem(item),
-                          onIncrease: () => _adjustQuantity(item, 1),
-                          onDecrease: () => _adjustQuantity(item, -1),
+                    else if (_visibleItems.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 36),
+                        child: Center(
+                          child: Text(
+                            'No ingredients match the current search or filters.',
+                            style: TextStyle(color: inventoryMuted),
+                          ),
                         ),
-                        const SizedBox(height: 12),
-                      ],
+                      )
+                    else
+                      IngredientTable(
+                        items: _visibleItems,
+                        allItems: _items,
+                        imageUrlFor: _store.imageUrl,
+                        onView: (item) => showIngredientDetailSheet(
+                          context: context,
+                          item: item,
+                          status: inventoryLotStatus(_items, item),
+                          imageUrl: _store.imageUrl(item.imagePath),
+                        ),
+                        onEdit: _editItem,
+                        onRemove: _removeItem,
+                        onIncrease: (item) => _adjustQuantity(item, 1),
+                        onDecrease: (item) => _adjustQuantity(item, -1),
+                      ),
                   ],
                 ),
               ),
               InventoryActionBar(
-                onReceive: _scanning ? () {} : _receiveIngredients,
                 onScan: _scanning ? () {} : _scanInvoice,
               ),
             ],

@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../constants/inventory_theme.dart';
 import '../../models/inventory_stock.dart';
+import '../../utils/inventory_categories.dart';
 import '../../utils/inventory_format.dart';
 import '../../utils/product_image.dart';
 import '../../utils/stock_value.dart';
@@ -30,10 +31,12 @@ class ReceiveIngredientSheet extends StatefulWidget {
     super.key,
     this.item,
     required this.imageUrlFor,
+    this.categories = inventoryDefaultCategories,
   });
 
   final InventoryStockItem? item;
   final String? Function(String? path) imageUrlFor;
+  final List<String> categories;
 
   @override
   State<ReceiveIngredientSheet> createState() => _ReceiveIngredientSheetState();
@@ -49,6 +52,8 @@ class _ReceiveIngredientSheetState extends State<ReceiveIngredientSheet> {
   late final TextEditingController _supplier;
   late final TextEditingController _unit;
   late DateTime _expiry;
+  late List<String> _categories;
+  late String _category;
   String? _error;
   List<int>? _imageBytes;
   String? _imageMimeType;
@@ -83,6 +88,10 @@ class _ReceiveIngredientSheetState extends State<ReceiveIngredientSheet> {
     _supplier = TextEditingController(text: item?.supplier ?? '');
     _unit = TextEditingController(text: item?.unit ?? 'kg');
     _expiry = item?.expiry ?? DateTime(2027, 1, 1);
+    _category = item?.category.trim().isNotEmpty == true
+        ? item!.category.trim()
+        : inventoryDefaultCategory;
+    _categories = mergeInventoryCategories([...widget.categories, _category]);
   }
 
   @override
@@ -140,13 +149,15 @@ class _ReceiveIngredientSheetState extends State<ReceiveIngredientSheet> {
     final batch = _batch.text.trim();
     final location = _location.text.trim();
     final supplier = _supplier.text.trim();
+    final category = _category.trim();
 
     if (name.isEmpty ||
         quantity == null ||
         minQuantity == null ||
         unit.isEmpty ||
         batch.isEmpty ||
-        location.isEmpty) {
+        location.isEmpty ||
+        category.isEmpty) {
       setState(() => _error = 'Please complete all required fields.');
       return;
     }
@@ -168,8 +179,8 @@ class _ReceiveIngredientSheetState extends State<ReceiveIngredientSheet> {
           packLabel: existing != null && existing.unit == unit
               ? existing.packLabel
               : unit,
-          sku: existing?.sku ?? batch,
-          category: existing?.category ?? 'Dry Ingredients',
+          sku: existing?.sku ?? '',
+          category: category,
           quantity: quantity,
           unit: unit,
           parLevel: minQuantity,
@@ -226,7 +237,7 @@ class _ReceiveIngredientSheetState extends State<ReceiveIngredientSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              _editing ? 'Edit Ingredient' : 'Receive Ingredients',
+              _editing ? 'Edit Ingredient' : 'Add Ingredient',
               style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
@@ -311,6 +322,23 @@ class _ReceiveIngredientSheetState extends State<ReceiveIngredientSheet> {
                 hintText: 'ABC Dairy Supplier',
                 border: OutlineInputBorder(),
               ),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              key: ValueKey('category-$_category-${_categories.length}'),
+              initialValue: _category,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Category',
+                border: OutlineInputBorder(),
+              ),
+              items: [
+                for (final name in _categories)
+                  DropdownMenuItem(value: name, child: Text(name)),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _category = value);
+              },
             ),
             const SizedBox(height: 10),
             OutlinedButton(

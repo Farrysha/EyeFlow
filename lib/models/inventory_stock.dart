@@ -17,7 +17,8 @@ class InventoryStockItem {
     this.supplier = '',
     this.qtyReceived,
     this.imagePath,
-  });
+    DateTime? receivedAt,
+  }) : receivedAt = receivedAt ?? updatedAt;
 
   final String? id;
   final String? ingredientId;
@@ -36,6 +37,7 @@ class InventoryStockItem {
   final String supplier;
   final double? qtyReceived;
   final String? imagePath;
+  final DateTime receivedAt;
 
   double get totalStockValue => quantity * unitPrice;
 
@@ -59,6 +61,7 @@ class InventoryStockItem {
     double? qtyReceived,
     String? imagePath,
     bool clearImagePath = false,
+    DateTime? receivedAt,
   }) {
     return InventoryStockItem(
       id: clearId ? null : (id ?? this.id),
@@ -78,6 +81,7 @@ class InventoryStockItem {
       supplier: supplier ?? this.supplier,
       qtyReceived: qtyReceived ?? this.qtyReceived,
       imagePath: clearImagePath ? null : (imagePath ?? this.imagePath),
+      receivedAt: receivedAt ?? this.receivedAt,
     );
   }
 }
