@@ -12,6 +12,7 @@ import '../data/production_repository.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_shell.dart';
+import '../widgets/bottom_tabs.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -36,8 +37,7 @@ class AppColors {
 // ProductionRepository (cached on the phone for offline use, FR-07).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Kept in sync with the BOM page so recipe stages and production stages match.
-const _stages = ['Prep', 'Mixing', 'Baking', 'Cooling', 'Packed'];
+const _stages = productionStages;
 
 const _wastageReasons = [
   'Overbaked',
@@ -51,13 +51,13 @@ const _wastageReasons = [
 
 class IngredientEntry {
   IngredientEntry({required this.ingredient, required double qty, this.perUnit})
-    : controller = TextEditingController(text: _fmt(qty));
+      : controller = TextEditingController(text: _fmt(qty));
 
   final Ingredient ingredient;
   final TextEditingController controller;
 
   /// BOM quantity per unit produced, when this row came from the recipe.
-  final double? perUnit;
+  double? perUnit;
 
   /// True once the supervisor changes the quantity by hand, so the BOM
   /// suggestion stops overwriting it.
@@ -106,6 +106,7 @@ class _ProductionPageState extends State<ProductionPage> {
   // FR-02 output: work-in-progress list for a stage
   String _wipStage = _stages.first;
   List<WorkInProgressItem> _wip = [];
+  bool _wipOffline = false; // the list could not be loaded
   bool _loading = true;
   String? _loadError;
 
@@ -115,6 +116,16 @@ class _ProductionPageState extends State<ProductionPage> {
     text: ProductionRepository.newBatchNo(),
   );
   int _stage = 0;
+
+  /// The batch being continued at its next stage; null for a new batch.
+  WorkInProgressItem? _continuing;
+
+  /// First stage this record can cover: the one after the last submitted.
+  int get _firstStage =>
+      _continuing == null ? 0 : _stages.indexOf(_continuing!.stage) + 1;
+
+  /// Bottom tab: 0 = record a stage, 1 = work in progress.
+  int _tab = 0;
   final List<IngredientEntry> _ingredients = [];
   final _outputController = TextEditingController();
   final _wastageController = TextEditingController();
@@ -131,6 +142,9 @@ class _ProductionPageState extends State<ProductionPage> {
   void initState() {
     super.initState();
     _outputController.addListener(_applyBomSuggestion);
+    _wastageController.addListener(() {
+      if (mounted) setState(() {}); // shows or hides the reason
+    });
     _loadMasterData();
     // While records are waiting, retry every 20 s so they reach Supabase
     // soon after the connection returns (NFR-03: within 30 s).
@@ -171,7 +185,7 @@ class _ProductionPageState extends State<ProductionPage> {
     } catch (_) {
       if (!mounted) return;
       setState(
-        () => _loadError = 'Unable to load products. Please check your internet connection and try again.',
+            () => _loadError = 'Unable to load products. Please check your internet connection and try again.',
       );
     }
     if (!mounted) return;
@@ -180,15 +194,19 @@ class _ProductionPageState extends State<ProductionPage> {
     await _loadWip(_stages[_stage]);
   }
 
-  /// Loads the supervisor's Pending records at [stage]. Offline it simply
-  /// keeps the last list.
+  /// Loads the supervisor's batches at [stage]. Offline it keeps the last
+  /// list if that was for the same stage.
   Future<void> _loadWip(String stage) async {
-    setState(() => _wipStage = stage);
+    setState(() {
+      if (_wipStage != stage) _wip = [];
+      _wipStage = stage;
+      _wipOffline = false;
+    });
     try {
       final items = await _repo.loadWorkInProgress(stage);
       if (mounted && _wipStage == stage) setState(() => _wip = items);
     } catch (_) {
-      /* offline – keep what is shown */
+      if (mounted && _wipStage == stage) setState(() => _wipOffline = true);
     }
   }
 
@@ -241,8 +259,8 @@ class _ProductionPageState extends State<ProductionPage> {
               const SizedBox(height: 4),
               const Text(
                 'The server did not accept these records. They are still '
-                'saved on this device. Check the details, then discard the '
-                'record and enter it again if needed.',
+                    'saved on this device. Check the details, then discard the '
+                    'record and enter it again if needed.',
                 style: TextStyle(fontSize: 12, color: AppColors.textGrey),
               ),
               const SizedBox(height: 8),
@@ -303,26 +321,53 @@ class _ProductionPageState extends State<ProductionPage> {
       }
       _ingredients.clear();
       if (p == null) return;
-      final totals = <String, double>{};
-      for (final line in _bom[p.id] ?? const <BomLine>[]) {
-        if (line.ingredientId == null) continue;
-        totals.update(
-          line.ingredientId!,
-          (v) => v + line.qtyPerUnit,
-          ifAbsent: () => line.qtyPerUnit,
-        );
-      }
-      for (final e in totals.entries) {
-        final ing = _ingredientById(e.key);
-        if (ing != null) {
-          _ingredients.add(
-            IngredientEntry(ingredient: ing, qty: e.value, perUnit: e.value)
-              ..lot = _defaultLot(ing.id),
-          );
-        }
-      }
-      _applyBomSuggestion(rebuild: false);
+      _syncRecipeRows();
     });
+  }
+
+  /// Recipe quantity per unit for each ingredient this record should cover:
+  /// every stage up to the current one that the batch has no record for yet.
+  /// Ingredients of stages already submitted are left out, so their stock is
+  /// not deducted twice.
+  Map<String, double> _dueIngredients() {
+    final totals = <String, double>{};
+    for (final line in _bom[_product?.id] ?? const <BomLine>[]) {
+      if (line.ingredientId == null) continue;
+      final at = _stages.indexOf(line.stage);
+      final stage = at < 0 ? 0 : at; // unknown stage: count it at the start
+      if (stage < _firstStage || stage > _stage) continue;
+      totals.update(
+        line.ingredientId!,
+            (v) => v + line.qtyPerUnit,
+        ifAbsent: () => line.qtyPerUnit,
+      );
+    }
+    return totals;
+  }
+
+  /// Matches the recipe rows to [_dueIngredients]. Rows added by hand stay, and
+  /// a row the supervisor removed ([before] had it) is not added again.
+  void _syncRecipeRows({Map<String, double> before = const {}}) {
+    final due = _dueIngredients();
+    _ingredients.removeWhere((i) {
+      final gone = i.perUnit != null && !due.containsKey(i.ingredient.id);
+      if (gone) i.dispose();
+      return gone;
+    });
+    for (final e in due.entries) {
+      final rows = _ingredients.where((i) => i.ingredient.id == e.key);
+      if (rows.isNotEmpty) {
+        if (rows.first.perUnit != null) rows.first.perUnit = e.value;
+        continue;
+      }
+      final ing = _ingredientById(e.key);
+      if (ing == null || before.containsKey(e.key)) continue;
+      _ingredients.add(
+        IngredientEntry(ingredient: ing, qty: e.value, perUnit: e.value)
+          ..lot = _defaultLot(ing.id),
+      );
+    }
+    _applyBomSuggestion(rebuild: false);
   }
 
   /// Soonest-expiring lot that has not expired yet, otherwise the first lot.
@@ -361,11 +406,100 @@ class _ProductionPageState extends State<ProductionPage> {
     if (rebuild && mounted) setState(() {});
   }
 
-  void _advanceStage() {
-    if (_stage < _stages.length - 1) {
-      setState(() => _stage++);
-      _loadWip(_stages[_stage]);
+  /// Asks first, so an accidental tap cannot move the batch on.
+  Future<void> _advanceStage() async {
+    if (_stage >= _stages.length - 1) return;
+    final next = _stage + 1;
+    if (await _confirmAdvance(_stages[_stage], _stages[next]) && mounted) {
+      _setStage(next);
     }
+  }
+
+  /// Goes back one stage. Nothing is saved until Submit, so this only
+  /// changes the form.
+  void _undoStage() {
+    if (_stage > _firstStage) _setStage(_stage - 1);
+  }
+
+  void _setStage(int stage) {
+    final before = _dueIngredients();
+    setState(() {
+      _stage = stage;
+      _syncRecipeRows(before: before);
+    });
+    _loadWip(_stages[stage]);
+  }
+
+  /// Opens the form for a submitted batch at its next stage. Submitting saves
+  /// a new record under the same batch number; the earlier one is unchanged.
+  Future<void> _continueBatch(WorkInProgressItem item) async {
+    final matches = _products.where((p) => p.id == item.productId);
+    if (matches.isEmpty) {
+      _toast('This product is no longer available.');
+      return;
+    }
+    final typed =
+        _product != null ||
+            _outputController.text.isNotEmpty ||
+            _wastageController.text.isNotEmpty;
+    if (typed && !await _confirmReplaceForm(item)) return;
+    if (!mounted) return;
+
+    _resetForm();
+    setState(() {
+      _continuing = item;
+      _stage = _firstStage;
+      _batchController.text = item.batchNo;
+      _outputController.text = '${item.qtyProduced}';
+    });
+    _selectProduct(matches.first);
+    setState(() => _tab = 0);
+  }
+
+  Future<bool> _confirmReplaceForm(WorkInProgressItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear the current form?'),
+        content: Text(
+          'Continuing ${item.batchNo} replaces what you have entered but not submitted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear and continue'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  Future<bool> _confirmAdvance(String from, String to) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Advance to $to?'),
+        content: Text(
+          'This moves the batch from $from to $to. You can undo this before you submit.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Advance'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
   }
 
   void _changeQty(IngredientEntry item, double delta) {
@@ -451,7 +585,7 @@ class _ProductionPageState extends State<ProductionPage> {
 
     if (picked != null) {
       setState(
-        () => _ingredients.add(
+            () => _ingredients.add(
           IngredientEntry(ingredient: picked, qty: 1)
             ..lot = _defaultLot(picked.id),
         ),
@@ -459,13 +593,15 @@ class _ProductionPageState extends State<ProductionPage> {
     }
   }
 
+  int get _wasted => int.tryParse(_wastageController.text.trim()) ?? 0;
+
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
     if (_submitting) return;
 
     final outputText = _outputController.text.trim();
     final output = int.tryParse(outputText) ?? 0;
-    final wasted = int.tryParse(_wastageController.text.trim()) ?? 0;
+    final wasted = _wasted;
 
     // Validation rules from SRS FR-02
     if (_product == null || outputText.isEmpty) {
@@ -476,7 +612,8 @@ class _ProductionPageState extends State<ProductionPage> {
       _toast(_noRecipeMessage);
       return;
     }
-    if (_ingredients.isEmpty) {
+    // A stage such as Cooling may use no ingredients at all.
+    if (_ingredients.isEmpty && _dueIngredients().isNotEmpty) {
       _toast('Please add at least one ingredient.');
       return;
     }
@@ -536,7 +673,13 @@ class _ProductionPageState extends State<ProductionPage> {
         await _reloadLots();
         await _loadWip(record.stage); // the updated list for that stage
       } else {
-        setState(() => _pendingSync++);
+        setState(() {
+          _pendingSync++;
+          _wip = [
+            for (final w in _wip)
+              if (w.batchNo != record.batchNo) w,
+          ];
+        });
       }
     } on PostgrestException catch (e) {
       if (!mounted) return;
@@ -544,6 +687,9 @@ class _ProductionPageState extends State<ProductionPage> {
       if (e.message.contains('Insufficient quantity')) {
         _toast(_insufficientMessage);
         await _reloadLots();
+      } else if (e.code == '23505') {
+        _toast('This batch already has a record at ${record.stage}.');
+        await _loadWip(_wipStage);
       } else {
         _toast('Unable to save production record. Please try again.');
       }
@@ -583,9 +729,10 @@ class _ProductionPageState extends State<ProductionPage> {
 
   void _resetForm() {
     setState(() {
+      _continuing = null;
+      _stage = 0;
       _selectProduct(null);
       _batchController.text = ProductionRepository.newBatchNo();
-      _stage = 0;
       _outputController.clear();
       _wastageController.clear();
       _wastageReason = null;
@@ -605,67 +752,70 @@ class _ProductionPageState extends State<ProductionPage> {
   }
 
   // ── build ──────────────────────────────────────────────────────────────────
+  // Only the middle scrolls: the stage stays at the top, Submit and the tabs
+  // at the bottom.
   @override
   Widget build(BuildContext context) {
+    final recording = _tab == 0;
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Column(
         children: [
           const EyeFlowHeader(showBack: true),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Column(
+              children: [
+                if (_loading)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 10),
+                    child: LinearProgressIndicator(color: AppColors.red),
+                  ),
+                if (_pendingSync > 0 || _flagged > 0) ...[
+                  _syncBanner(),
+                  const SizedBox(height: 10),
+                ],
+                if (_loadError != null) ...[
+                  _loadErrorCard(),
+                  const SizedBox(height: 10),
+                ],
+                if (recording) _productionStageCard(),
+              ],
+            ),
+          ),
           Expanded(
             child: GestureDetector(
               onTap: () => FocusScope.of(context).unfocus(),
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                key: ValueKey(_tab),
+                padding: EdgeInsets.fromLTRB(16, recording ? 10 : 0, 16, 16),
+                child: recording
+                    ? Column(
                   children: [
-                    _titleRow(context),
-                    const Divider(height: 1, color: AppColors.cardBorder),
-                    const SizedBox(height: 14),
-                    if (_pendingSync > 0 || _flagged > 0) ...[
-                      _syncBanner(),
-                      const SizedBox(height: 14),
-                    ],
-                    if (_loading)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 14),
-                        child: LinearProgressIndicator(color: AppColors.red),
-                      ),
-                    if (_loadError != null) ...[
-                      _loadErrorCard(),
-                      const SizedBox(height: 14),
-                    ],
                     _batchDetailCard(),
-                    const SizedBox(height: 14),
-                    _productionStageCard(),
-                    const SizedBox(height: 14),
-                    _ingredientsCard(),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
                     _outputWastageCard(),
-                    const SizedBox(height: 14),
-                    _wipCard(),
+                    const SizedBox(height: 10),
+                    _ingredientsCard(),
                   ],
-                ),
+                )
+                    : _wipCard(),
               ),
             ),
           ),
-          _submitBar(),
         ],
       ),
-    );
-  }
-
-  Widget _titleRow(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.fromLTRB(0, 20, 0, 14),
-      child: Text(
-        'Production tracking',
-        style: TextStyle(
-          fontSize: 28,
-          fontWeight: FontWeight.w700,
-          color: AppColors.textDark,
-        ),
+      bottomNavigationBar: BottomTabs(
+        tabs: const [
+          BottomTab('Record', Icons.edit_note_rounded),
+          BottomTab('In progress', Icons.pending_actions_rounded),
+        ],
+        selected: _tab,
+        onSelected: (i) {
+          FocusScope.of(context).unfocus();
+          setState(() => _tab = i);
+        },
+        above: recording ? _submitBar() : null,
       ),
     );
   }
@@ -751,63 +901,95 @@ class _ProductionPageState extends State<ProductionPage> {
   Widget _batchDetailCard() {
     return _SectionCard(
       title: 'Batch Detail',
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            flex: 10,
-            child: _LabeledField(
-              label: 'Select Product',
-              child: Container(
-                height: 48,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: _fieldDecoration(),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<Product>(
-                    isExpanded: true,
-                    value: _product,
-                    hint: const Text(
-                      'Select Product',
-                      style: TextStyle(fontSize: 13, color: AppColors.textGrey),
-                    ),
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down,
-                      size: 20,
-                      color: AppColors.textDark,
-                    ),
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: AppColors.textDark,
-                    ),
-                    items: [
-                      for (final p in _products)
-                        DropdownMenuItem(
-                          value: p,
-                          child: Text(p.name, overflow: TextOverflow.ellipsis),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 10,
+                child: _LabeledField(
+                  label: 'Select Product',
+                  child: Container(
+                    height: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: _fieldDecoration(),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<Product>(
+                        isExpanded: true,
+                        value: _product,
+                        hint: const Text(
+                          'Select Product',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: AppColors.textGrey,
+                          ),
                         ),
-                    ],
-                    onChanged: _selectProduct,
+                        icon: const Icon(
+                          Icons.keyboard_arrow_down,
+                          size: 20,
+                          color: AppColors.textDark,
+                        ),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: AppColors.textDark,
+                        ),
+                        items: [
+                          for (final p in _products)
+                            DropdownMenuItem(
+                              value: p,
+                              child: Text(
+                                p.name,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        // the product of an existing batch cannot change
+                        onChanged: _continuing == null ? _selectProduct : null,
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            flex: 11,
-            child: _LabeledField(
-              label: 'Batch Number',
-              child: _FilledTextField(
-                controller: _batchController,
-                readOnly: true, // auto-assigned by the system
-                textStyle: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textDark,
+              const SizedBox(width: 16),
+              Expanded(
+                flex: 11,
+                child: _LabeledField(
+                  label: 'Batch Number',
+                  child: _FilledTextField(
+                    controller: _batchController,
+                    readOnly: true, // auto-assigned by the system
+                    textStyle: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textDark,
+                    ),
+                  ),
                 ),
               ),
-            ),
+            ],
           ),
+          if (_continuing != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Continuing from ${_continuing!.stage}, which recorded '
+                  '${_continuing!.qtyProduced} units.',
+              style: const TextStyle(fontSize: 12, color: AppColors.textDark),
+            ),
+            TextButton(
+              onPressed: _submitting ? null : _resetForm,
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.red,
+                padding: EdgeInsets.zero,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              child: const Text('Start a new batch instead'),
+            ),
+          ],
         ],
       ),
     );
@@ -821,10 +1003,32 @@ class _ProductionPageState extends State<ProductionPage> {
       child: Column(
         children: [
           _StageStepper(stages: _stages, current: _stage),
-          const SizedBox(height: 14),
-          _SoftRedButton(
-            label: isLast ? 'Final Stage Reached' : 'Advance Stage',
-            onPressed: isLast ? null : _advanceStage,
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (_stage > _firstStage) ...[
+                TextButton.icon(
+                  onPressed: _submitting ? null : _undoStage,
+                  icon: const Icon(Icons.undo, size: 16),
+                  label: Text('Undo: back to ${_stages[_stage - 1]}'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.textGrey,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    textStyle: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: _SoftRedButton(
+                  label: isLast ? 'Final Stage Reached' : 'Advance Stage',
+                  onPressed: isLast || _submitting ? null : _advanceStage,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -852,6 +1056,16 @@ class _ProductionPageState extends State<ProductionPage> {
                   const SizedBox(height: 6),
                   _lotPicker(item),
                 ],
+              ),
+            ),
+          if (_ingredients.isEmpty &&
+              _product != null &&
+              _dueIngredients().isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: Text(
+                'The recipe uses no ingredients at this stage.',
+                style: TextStyle(fontSize: 12, color: AppColors.textGrey),
               ),
             ),
           const SizedBox(height: 2),
@@ -921,14 +1135,22 @@ class _ProductionPageState extends State<ProductionPage> {
         '${t.day}/${t.month} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
     return _SectionCard(
       title: 'Work in progress · $_wipStage',
-      child: _wip.isEmpty
-          ? const Text(
-              'No pending records at this stage.',
-              style: TextStyle(fontSize: 12, color: AppColors.textGrey),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _wipStagePicker(),
+          const SizedBox(height: 12),
+          if (_wip.isEmpty)
+            Text(
+              _wipOffline
+                  ? 'Connect to the internet to see this list.'
+                  : 'No batches at this stage.',
+              style: const TextStyle(fontSize: 12, color: AppColors.textGrey),
             )
-          : Column(
+          else
+            Column(
               children: [
-                for (final w in _wip)
+                for (final w in _wip) ...[
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Row(
@@ -962,23 +1184,77 @@ class _ProductionPageState extends State<ProductionPage> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0xFFFFF7E0),
+                            color: w.status == 'Verified'
+                                ? AppPalette.successSoft
+                                : AppPalette.warningSoft,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
                             w.status,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF9A6B00),
+                              color: w.status == 'Verified'
+                                  ? AppPalette.success
+                                  : AppPalette.warning,
                             ),
                           ),
                         ),
                       ],
                     ),
                   ),
+                  if (w.stage != _stages.last) ...[
+                    _SoftRedButton(
+                      label:
+                      'Continue to ${_stages[_stages.indexOf(w.stage) + 1]}',
+                      onPressed: _submitting || _loading
+                          ? null
+                          : () => _continueBatch(w),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                ],
               ],
             ),
+        ],
+      ),
+    );
+  }
+
+  /// Chooses which stage's batches are listed, without changing the form.
+  Widget _wipStagePicker() {
+    return Row(
+      children: [
+        for (final s in _stages)
+          Expanded(
+            child: InkWell(
+              key: ValueKey('wip-$s'),
+              onTap: () => _loadWip(s),
+              child: Container(
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      width: 2,
+                      color: s == _wipStage
+                          ? AppColors.red
+                          : AppColors.cardBorder,
+                    ),
+                  ),
+                ),
+                child: Text(
+                  s,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: s == _wipStage ? AppColors.red : AppColors.textGrey,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -1016,39 +1292,42 @@ class _ProductionPageState extends State<ProductionPage> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          _LabeledField(
-            label: 'Wastage Reason',
-            child: Container(
-              height: 48,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: _fieldDecoration(),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  isExpanded: true,
-                  value: _wastageReason,
-                  hint: const Text(
-                    'Select reason (if any wastage)',
-                    style: TextStyle(fontSize: 13, color: AppColors.textGrey),
+          // Only asked for once there is wastage to explain.
+          if (_wasted > 0) ...[
+            const SizedBox(height: 12),
+            _LabeledField(
+              label: 'Wastage Reason',
+              child: Container(
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: _fieldDecoration(),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    value: _wastageReason,
+                    hint: const Text(
+                      'Select a reason',
+                      style: TextStyle(fontSize: 13, color: AppColors.textGrey),
+                    ),
+                    icon: const Icon(
+                      Icons.keyboard_arrow_down,
+                      size: 20,
+                      color: AppColors.textDark,
+                    ),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textDark,
+                    ),
+                    items: [
+                      for (final r in _wastageReasons)
+                        DropdownMenuItem(value: r, child: Text(r)),
+                    ],
+                    onChanged: (v) => setState(() => _wastageReason = v),
                   ),
-                  icon: const Icon(
-                    Icons.keyboard_arrow_down,
-                    size: 20,
-                    color: AppColors.textDark,
-                  ),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppColors.textDark,
-                  ),
-                  items: [
-                    for (final r in _wastageReasons)
-                      DropdownMenuItem(value: r, child: Text(r)),
-                  ],
-                  onChanged: (v) => setState(() => _wastageReason = v),
                 ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1056,31 +1335,12 @@ class _ProductionPageState extends State<ProductionPage> {
 
   // ── Submit bar ─────────────────────────────────────────────────────────────
   Widget _submitBar() {
-    return Container(
-      color: AppColors.background,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.only(bottom: 12),
-        child: SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: ElevatedButton(
-            onPressed: _submitting || _loading ? null : _submit,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.red,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-            child: Text(
-              _submitting ? 'Submitting...' : 'Submit Production Record',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+      child: PrimaryActionButton(
+        label: _submitting ? 'Submitting...' : 'Submit Production Record',
+        height: 50,
+        onPressed: _submitting || _loading ? null : _submit,
       ),
     );
   }
@@ -1102,28 +1362,25 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.cardBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textDark,
+      child: AppCard(
+        padding: const EdgeInsets.all(AppSpace.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textDark,
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          child,
-        ],
+            const SizedBox(height: 8),
+            child,
+          ],
+        ),
       ),
     );
   }
@@ -1178,7 +1435,7 @@ class _FilledTextField extends StatelessWidget {
         keyboardType: keyboardType,
         inputFormatters: formatters,
         style:
-            textStyle ??
+        textStyle ??
             const TextStyle(fontSize: 13, color: AppColors.textDark),
         decoration: InputDecoration(
           hintText: hint,
@@ -1221,7 +1478,7 @@ class _SoftRedButton extends StatelessWidget {
     final enabled = onPressed != null;
     return SizedBox(
       width: double.infinity,
-      height: 34,
+      height: 42,
       child: OutlinedButton(
         onPressed: onPressed,
         style: OutlinedButton.styleFrom(
@@ -1232,11 +1489,13 @@ class _SoftRedButton extends StatelessWidget {
             width: 1,
           ),
           padding: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.button),
+          ),
         ),
         child: Text(
           label,
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
         ),
       ),
     );
@@ -1282,18 +1541,18 @@ class _StageStepper extends StatelessWidget {
                           ),
                           child: i < current
                               ? const Icon(
-                                  Icons.check,
-                                  size: 15,
-                                  color: Colors.white,
-                                )
+                            Icons.check,
+                            size: 15,
+                            color: Colors.white,
+                          )
                               : Text(
-                                  '${i + 1}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
+                            '${i + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 4),
                         Text(
