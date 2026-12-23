@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 import '../data/supabase_reports_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_shell.dart';
+import '../widgets/bottom_tabs.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Colours (private to this file)
@@ -206,9 +207,9 @@ class ReportFilter {
   String get label {
     final wholeMonth =
         from.day == 1 &&
-        to.year == from.year &&
-        to.month == from.month &&
-        to.day == DateTime(from.year, from.month + 1, 0).day;
+            to.year == from.year &&
+            to.month == from.month &&
+            to.day == DateTime(from.year, from.month + 1, 0).day;
     if (wholeMonth) return _months[from.month - 1];
     return '${from.day}/${from.month}–${to.day}/${to.month}';
   }
@@ -397,8 +398,8 @@ class _ReportsPageState extends State<ReportsPage> {
     _repo
         .fetchProducts()
         .then((p) {
-          if (mounted) setState(() => _products = p);
-        })
+      if (mounted) setState(() => _products = p);
+    })
         .catchError((_) {});
   }
 
@@ -459,36 +460,52 @@ class _ReportsPageState extends State<ReportsPage> {
       body: Column(
         children: [
           const EyeFlowHeader(showBack: true),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'REPORTS',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 36,
-                      height: 1.1,
-                      fontWeight: FontWeight.w900,
-                      color: _C.red,
+          // Fixed: title, AI assistant and filters. Only the report scrolls.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Reports',
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(color: _C.black),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  _tabBar(),
-                  const SizedBox(height: 14),
-                  if (_tab != ReportTab.inventory) ...[
-                    _filterBar(),
-                    const SizedBox(height: 14),
+                    TextButton.icon(
+                      onPressed: _askAi,
+                      icon: const Icon(Icons.auto_awesome, size: 18),
+                      label: const Text('Ask AI assistant'),
+                      style: TextButton.styleFrom(foregroundColor: _C.red),
+                    ),
                   ],
-                  _body(),
+                ),
+                if (_tab != ReportTab.inventory) ...[
+                  const SizedBox(height: 6),
+                  _filterBar(),
                 ],
-              ),
+              ],
             ),
           ),
-          _AskAiButton(onTap: _askAi),
+          Expanded(
+            child: SingleChildScrollView(
+              key: ValueKey(_tab),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: _body(),
+            ),
+          ),
         ],
+      ),
+      bottomNavigationBar: BottomTabs(
+        tabs: const [
+          BottomTab('Costing', Icons.payments_outlined),
+          BottomTab('Wastage', Icons.delete_outline_rounded),
+          BottomTab('Inventory', Icons.inventory_2_outlined),
+        ],
+        selected: _tab.index,
+        onSelected: (i) => setState(() => _tab = ReportTab.values[i]),
       ),
     );
   }
@@ -497,8 +514,9 @@ class _ReportsPageState extends State<ReportsPage> {
     String two(int n) => n.toString().padLeft(2, '0');
     String d(DateTime x) => '${two(x.day)}/${two(x.month)}/${x.year}';
     final border = BoxDecoration(
-      border: Border.all(color: _C.lightGrey),
-      borderRadius: BorderRadius.circular(6),
+      color: AppPalette.surface,
+      border: Border.all(color: AppPalette.line),
+      borderRadius: AppRadius.fieldShape,
     );
     return Row(
       children: [
@@ -560,26 +578,6 @@ class _ReportsPageState extends State<ReportsPage> {
       ],
     );
   }
-
-  Widget _tabBar() {
-    Widget button(String label, ReportTab tab) => Expanded(
-      child: _TabButton(
-        label: label,
-        selected: _tab == tab,
-        onTap: () => setState(() => _tab = tab),
-      ),
-    );
-
-    return Row(
-      children: [
-        button('COSTING', ReportTab.costing),
-        const SizedBox(width: 8),
-        button('WASTAGE', ReportTab.wastage),
-        const SizedBox(width: 8),
-        button('INVENTORY', ReportTab.inventory),
-      ],
-    );
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -611,39 +609,21 @@ class _CostingView extends StatelessWidget {
           children: [
             Expanded(
               child: _StatCard(
-                label: 'TOTAL COST (${report.periodLabel})',
+                label: 'Total cost (${report.periodLabel})',
                 value: _money(report.totalCost),
                 dark: true,
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: _StatCard(
-                label: 'AVG COST / UNIT',
+                label: 'Average cost per unit',
                 value: _money(report.avgCostPerUnit, decimals: 2),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        _SectionBox(
-          title: 'Ingredient cost breakdown',
-          child: Column(
-            children: [
-              if (sorted.isEmpty) const _EmptyNote(),
-              for (int i = 0; i < sorted.length; i++)
-                _BarRow(
-                  label: sorted[i].name,
-                  labelWidth: 84,
-                  value: _money(sorted[i].cost),
-                  valueWidth: 64,
-                  fraction: sorted[i].cost / maxCost,
-                  highlight: i == 0, // biggest cost in red
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         _SectionBox(
           title: 'Product manufacturing cost',
           child: _ReportTable(
@@ -681,10 +661,28 @@ class _CostingView extends StatelessWidget {
           const SizedBox(height: 8),
           const Text(
             'Margin: Not available for products without a selling price. '
-            'Please set the selling price for these products.',
+                'Please set the selling price for these products.',
             style: TextStyle(fontSize: 11, color: _C.grey),
           ),
         ],
+        const SizedBox(height: 10),
+        _SectionBox(
+          title: 'Ingredient cost breakdown',
+          child: _TopRows(
+            children: [
+              if (sorted.isEmpty) const _EmptyNote(),
+              for (int i = 0; i < sorted.length; i++)
+                _BarRow(
+                  label: sorted[i].name,
+                  labelWidth: 84,
+                  value: _money(sorted[i].cost),
+                  valueWidth: 64,
+                  fraction: sorted[i].cost / maxCost,
+                  highlight: i == 0, // biggest cost in red
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -709,24 +707,24 @@ class _WastageView extends StatelessWidget {
           children: [
             Expanded(
               child: _StatCard(
-                label: 'WASTAGE RATE',
+                label: 'Wastage rate',
                 value: '${_num(report.ratePercent)}%',
                 dark: true,
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: _StatCard(
-                label: 'WASTE COST',
+                label: 'Waste cost',
                 value: _money(report.wasteCost),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         _SectionBox(
           title: 'Wastage by batch',
-          child: Column(
+          child: _TopRows(
             children: [
               if (report.batches.isEmpty) const _EmptyNote(),
               for (final b in report.batches)
@@ -742,7 +740,7 @@ class _WastageView extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         _SectionBox(
           title: 'Wastage by stage',
           child: Column(
@@ -755,7 +753,7 @@ class _WastageView extends StatelessWidget {
                   value: '${_int(st.qty)} units',
                   valueWidth: 70,
                   fraction:
-                      st.qty /
+                  st.qty /
                       report.stages
                           .map((e) => e.qty)
                           .reduce((a, b) => a > b ? a : b),
@@ -764,7 +762,7 @@ class _WastageView extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         _SectionBox(
           title: 'Wastage by reason',
           child: Column(
@@ -801,13 +799,13 @@ class _WastageView extends StatelessWidget {
                                   width: 11,
                                   height: 11,
                                   color:
-                                      _reasonColors[i % _reasonColors.length],
+                                  _reasonColors[i % _reasonColors.length],
                                 ),
                                 const SizedBox(width: 8),
                                 Flexible(
                                   child: Text(
                                     '${report.reasons[i].name} '
-                                    '${_num(report.reasons[i].percent)}%',
+                                        '${_num(report.reasons[i].percent)}%',
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 12,
@@ -826,7 +824,7 @@ class _WastageView extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         _SectionBox(
           title: 'Top wasted ingredients',
           child: _ReportTable(
@@ -873,6 +871,11 @@ class _InventoryViewState extends State<_InventoryView> {
     final items = widget.report.items
         .where((i) => q.isEmpty || i.name.toLowerCase().contains(q))
         .toList();
+    // Items that need attention first; names stay in order within a status.
+    final sorted = [
+      for (final status in StockStatus.values.reversed)
+        ...items.where((i) => i.status == status),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -881,86 +884,63 @@ class _InventoryViewState extends State<_InventoryView> {
           children: [
             Expanded(
               child: _StatCard(
-                label: 'TOTAL ITEMS',
+                label: 'Total items',
                 value: _int(widget.report.totalItems),
                 dark: true,
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: _StatCard(
-                label: 'LOW STOCK',
+                label: 'Low stock',
                 value: _int(widget.report.lowStockCount),
+                alert: widget.report.lowStockCount > 0,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
         _searchBar(),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         _SectionBox(
           title: 'Inventory report',
           child: items.isEmpty
               ? _EmptyNote(
-                  message: widget.report.items.isEmpty
-                      ? 'No inventory data yet.'
-                      : 'No items found.',
-                )
+            message: widget.report.items.isEmpty
+                ? 'No inventory data yet.'
+                : 'No items found.',
+          )
               : _ReportTable(
-                  columns: const [
-                    _Col('Item', flex: 4),
-                    _Col('Stock', flex: 3),
-                    _Col('Min', flex: 3),
-                    _Col('Status', flex: 4),
-                  ],
-                  rows: [
-                    for (final i in items)
-                      [
-                        _cell(i.name),
-                        _cell('${_num(i.stock)} ${i.unit}'),
-                        _cell('${_num(i.min)} ${i.unit}'),
-                        _StatusBadge(status: i.status),
-                      ],
-                  ],
-                ),
+            columns: const [
+              _Col('Item', flex: 4),
+              _Col('Stock', flex: 3),
+              _Col('Min', flex: 3),
+              _Col('Status', flex: 4),
+            ],
+            rows: [
+              for (final i in sorted)
+                [
+                  _cell(i.name),
+                  _cell('${_num(i.stock)} ${i.unit}'),
+                  _cell('${_num(i.min)} ${i.unit}'),
+                  _StatusBadge(status: i.status),
+                ],
+            ],
+          ),
         ),
       ],
     );
   }
 
   Widget _searchBar() {
-    return Container(
-      height: 50,
-      decoration: BoxDecoration(border: Border.all(color: _C.red, width: 2)),
-      child: Row(
-        children: [
-          Container(
-            color: _C.red,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            alignment: Alignment.center,
-            child: const Text(
-              'SEARCH',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-          Expanded(
-            child: TextField(
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 14),
-              decoration: const InputDecoration(
-                hintText: 'Search ingredient or batch...',
-                hintStyle: TextStyle(fontSize: 14, color: _C.grey),
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.symmetric(horizontal: 12),
-              ),
-            ),
-          ),
-        ],
+    return TextField(
+      controller: _search,
+      onChanged: (_) => setState(() {}),
+      style: const TextStyle(fontSize: 14),
+      decoration: const InputDecoration(
+        isDense: true,
+        hintText: 'Search ingredient',
+        prefixIcon: Icon(Icons.search_rounded, size: 20),
       ),
     );
   }
@@ -997,12 +977,8 @@ class _FutureBody<T> extends StatelessWidget {
                 const SizedBox(height: 12),
                 OutlinedButton(
                   onPressed: onRetry,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: _C.red,
-                    side: const BorderSide(color: _C.red, width: 2),
-                    shape: const RoundedRectangleBorder(),
-                  ),
-                  child: const Text('RETRY'),
+                  style: OutlinedButton.styleFrom(foregroundColor: _C.red),
+                  child: const Text('Retry'),
                 ),
               ],
             ),
@@ -1023,86 +999,61 @@ class _FutureBody<T> extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 // Reusable widgets
 // ─────────────────────────────────────────────────────────────────────────────
-class _TabButton extends StatelessWidget {
-  const _TabButton({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: selected ? _C.black : Colors.white,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          height: 44,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            border: Border.all(color: _C.black, width: 2.5),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-              color: selected ? Colors.white : _C.black,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _StatCard extends StatelessWidget {
   const _StatCard({
     required this.label,
     required this.value,
     this.dark = false,
+    this.alert = false,
   });
 
   final String label;
   final String value;
-  final bool dark; // black card with white text, otherwise white with red value
+  final bool dark; // the main figure: dark card with white text
+  final bool alert; // needs attention: red card
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 82,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: dark ? _C.black : Colors.white,
-        border: Border.all(color: _C.black, width: 2.5),
-      ),
+    return AppCard(
+      padding: const EdgeInsets.all(AppSpace.md),
+      color: dark
+          ? AppPalette.shell
+          : alert
+          ? AppPalette.brandSoft
+          : AppPalette.surface,
+      borderColor: dark
+          ? AppPalette.shell
+          : alert
+          ? AppPalette.brandBorder
+          : AppPalette.line,
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: dark ? Colors.white : _C.black,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: dark ? AppPalette.line : _C.grey,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(
               value,
               style: TextStyle(
-                fontSize: 28,
+                fontSize: 26,
                 height: 1.1,
-                fontWeight: FontWeight.w900,
-                color: dark ? Colors.white : _C.red,
+                fontWeight: FontWeight.w800,
+                color: dark
+                    ? Colors.white
+                    : alert
+                    ? _C.red
+                    : _C.black,
               ),
             ),
           ),
@@ -1112,7 +1063,7 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-/// Red box with a red title tab attached to its top-left corner.
+/// White card with a title, in the shared app style.
 class _SectionBox extends StatelessWidget {
   const _SectionBox({required this.title, required this.child});
 
@@ -1121,29 +1072,52 @@ class _SectionBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          color: _C.red,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Text(
-            title.toUpperCase(),
+    return AppCard(
+      padding: const EdgeInsets.all(AppSpace.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            title,
             style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: _C.black,
             ),
           ),
-        ),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            border: Border.all(color: _C.red, width: 2),
+          const SizedBox(height: 10),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+/// Shows the first [_limit] rows, with a button for the rest.
+class _TopRows extends StatefulWidget {
+  const _TopRows({required this.children});
+  final List<Widget> children;
+
+  @override
+  State<_TopRows> createState() => _TopRowsState();
+}
+
+class _TopRowsState extends State<_TopRows> {
+  static const _limit = 5;
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.children;
+    return Column(
+      children: [
+        ..._all ? rows : rows.take(_limit),
+        if (rows.length > _limit)
+          TextButton(
+            onPressed: () => setState(() => _all = !_all),
+            style: TextButton.styleFrom(foregroundColor: _C.red),
+            child: Text(_all ? 'Show less' : 'Show all ${rows.length}'),
           ),
-          child: child,
-        ),
       ],
     );
   }
@@ -1184,14 +1158,23 @@ class _BarRow extends StatelessWidget {
           Expanded(
             child: Stack(
               children: [
-                Container(height: 12, color: _C.track),
+                Container(
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: _C.track,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: FractionallySizedBox(
                     widthFactor: fraction.clamp(0.0, 1.0),
                     child: Container(
-                      height: 12,
-                      color: highlight ? _C.red : _C.black,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: highlight ? _C.red : _C.lightGrey,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
                     ),
                   ),
                 ),
@@ -1216,7 +1199,7 @@ class _BarRow extends StatelessWidget {
 class _EmptyNote extends StatelessWidget {
   const _EmptyNote({
     this.message =
-        'No verified production records found for the selected period.',
+    'No verified production records found for the selected period.',
   });
   final String message;
 
@@ -1285,17 +1268,17 @@ class _ReportTable extends StatelessWidget {
           [
             for (final c in columns)
               Text(
-                c.label.toUpperCase(),
+                c.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
+                  color: _C.grey,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
           ],
-          background: _C.black,
+          background: AppPalette.lineSoft,
           vPad: 8,
         ),
         for (int i = 0; i < rows.length; i++)
@@ -1312,66 +1295,27 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (label, fill, border, text) = switch (status) {
-      StockStatus.ok => ('OK', Colors.white, _C.black, _C.black),
-      StockStatus.low => ('LOW', Colors.white, _C.red, _C.red),
-      StockStatus.critical => ('CRITICAL', _C.red, _C.red, Colors.white),
+    final (label, color, background) = switch (status) {
+      StockStatus.ok => ('OK', AppPalette.success, AppPalette.successSoft),
+      StockStatus.low => ('LOW', AppPalette.warning, AppPalette.warningSoft),
+      StockStatus.critical => (
+      'CRITICAL',
+      AppPalette.danger,
+      AppPalette.dangerSoft,
+      ),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: fill,
-        border: Border.all(color: border, width: 1.5),
+        color: background,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w800,
-          color: text,
-        ),
-      ),
-    );
-  }
-}
-
-class _AskAiButton extends StatelessWidget {
-  const _AskAiButton({required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.only(bottom: 12),
-        child: Material(
-          color: _C.black,
-          child: InkWell(
-            onTap: onTap,
-            child: const SizedBox(
-              width: double.infinity,
-              height: 56,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    'ASK AI ASSISTANT',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.4,
-                    ),
-                  ),
-                  SizedBox(width: 14),
-                  Icon(Icons.play_arrow, color: _C.red, size: 28),
-                ],
-              ),
-            ),
-          ),
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: color,
         ),
       ),
     );

@@ -18,11 +18,11 @@ final _now = DateTime(2026, 12, 21);
 Matcher _rm(double expected) => closeTo(expected, 0.005);
 
 Map<String, dynamic> _ingredient(
-  String name,
-  double qty,
-  double unitCost, {
-  String unit = 'kg',
-}) => {
+    String name,
+    double qty,
+    double unitCost, {
+      String unit = 'kg',
+    }) => {
   'qty_used': qty,
   'ingredients': {
     'name': name,
@@ -222,8 +222,8 @@ void main() {
     });
 
     testWidgets('TC-FR06-09 the page shows the "no verified records" message', (
-      tester,
-    ) async {
+        tester,
+        ) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: ReportsPage(repository: EmptyReportsRepository()),
@@ -242,11 +242,11 @@ void main() {
 
   group('FR-06 inventory report', () {
     Map<String, dynamic> lot(
-      String id,
-      String name,
-      double qty,
-      double par,
-    ) => {
+        String id,
+        String name,
+        double qty,
+        double par,
+        ) => {
       'ingredient_id': id,
       'qty_remaining': qty,
       'ingredients': {'name': name, 'unit_of_measure': 'kg', 'par_level': par},
@@ -301,7 +301,7 @@ void main() {
       final rows = _sampleMonth();
       // B-1's flour came from a lot bought at RM 2.00 (current cost RM 2.50)
       ((rows[0]['production_ingredients'] as List)[0]
-          as Map)['ingredient_batch'] = {
+      as Map)['ingredient_batch'] = {
         'unit_cost': 2.00,
       };
       final r = SupabaseReportsRepository.buildCosting(rows, now: _now);
@@ -336,10 +336,34 @@ void main() {
       expect(
         find.text(
           'Cost cannot be calculated. Please configure the Bill of '
-          'Materials for this product.',
+              'Materials for this product.',
         ),
         findsOneWidget,
       );
+    });
+
+    testWidgets('TC-FR06-16 tabs at the bottom switch report, and inventory '
+        'lists items needing attention first', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: ReportsPage(repository: MockReportsRepository()),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      expect(find.text('Product manufacturing cost'), findsOneWidget);
+
+      await tester.tap(find.text('Wastage'));
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      expect(find.text('Wastage rate'), findsOneWidget);
+
+      await tester.tap(find.text('Inventory'));
+      await tester.pumpAndSettle(const Duration(seconds: 1));
+      double y(String t) => tester.getCenter(find.text(t)).dy;
+      expect(y('Yeast'), lessThan(y('Sugar'))); // critical, then low
+      expect(y('Sugar'), lessThan(y('Wheat Flour'))); // then OK
     });
   });
 }
