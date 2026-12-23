@@ -12,6 +12,7 @@ enum Feature {
   bom,
   aiAssistant,
   aiScan,
+  batchTracking,
 }
 
 const _access = <UserRole, Set<Feature>>{
@@ -23,18 +24,16 @@ const _access = <UserRole, Set<Feature>>{
     Feature.aiAssistant,
   },
   UserRole.verificationStaff: {Feature.verification},
-  UserRole.inventoryStaff: {
+  UserRole.inventoryStaff: {Feature.inventory, Feature.aiScan},
+  UserRole.management: {
+    Feature.production,
+    Feature.verification,
     Feature.inventory,
     Feature.aiScan,
-  },
-  UserRole.management: {
-    Feature.production ,
-    Feature.verification ,
-    Feature.inventory ,
-    Feature.aiScan ,
     Feature.reports,
     Feature.bom,
     Feature.aiAssistant,
+    Feature.batchTracking, //Ijust put this here to resolve error; please correct it later
   },
 };
 
