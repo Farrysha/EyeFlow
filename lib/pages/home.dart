@@ -22,6 +22,7 @@ import 'bom.dart';
 import 'inventory.dart';
 import 'production.dart';
 import 'reports.dart';
+import 'tracking.dart';
 import 'verification.dart';
 
 class HomeDashboardPage extends StatelessWidget {
@@ -56,11 +57,18 @@ class HomeDashboardPage extends StatelessWidget {
       page: VerificationPage(),
     ),
     _Module(
-      title: 'Bills of Materials',
-      subtitle: 'Set up recipes & calculate raw material needs',
-      icon: Icons.receipt_long_outlined,
-      tint: AppPalette.tintRose,
-      accent: AppPalette.brand,
+      title: 'BATCH TRACKING',
+      subtitle: 'Monitor and trace production batch progress',
+      icon: Icons.track_changes_outlined,
+      tint: Color(0xFFDFF3F5),
+      features: {Feature.batchTracking},
+      page: BatchTrackingPage(),
+    ),
+    _Module(
+      title: 'BILLS OF MATERIALS',
+      subtitle: 'Set up recipes & calculate raw material needs.',
+      icon: Icons.list_alt_outlined,
+      tint: Color(0xFFFFE9E5),
       features: {Feature.bom},
       page: BomPage(),
     ),
@@ -92,9 +100,8 @@ class HomeDashboardPage extends StatelessWidget {
         );
       return;
     }
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (context) => module.page));
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (context) => module.page));
   }
 
   @override

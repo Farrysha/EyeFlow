@@ -8,11 +8,6 @@ import 'database/offline_database.dart';
 import 'pages/home.dart';
 import 'pages/login.dart';
 import 'providers/auth_provider.dart';
-<<<<<<< HEAD
-=======
-import 'providers/sync_provider.dart';
-import 'services/sync/sync_service.dart';
->>>>>>> origin/ai_assistant_page
 import 'theme/app_theme.dart';
 
 // Pass at build time: --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_PUBLISHABLE_KEY=...
@@ -36,29 +31,18 @@ Future<void> main() async {
     ),
   );
 
-<<<<<<< HEAD
-=======
   // Initialize persistent local storage before repositories/providers start.
   if (!kIsWeb) {
     await OfflineDatabase.instance.initialize();
   }
 
->>>>>>> origin/ai_assistant_page
   await Supabase.initialize(
     url: _supabaseUrl,
     publishableKey: _supabaseAnonKey,
   );
   runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider(
-          create: (_) => AuthProvider()..restoreSession(),
-        ),
-        if (!kIsWeb)
-          ChangeNotifierProvider(
-            create: (_) => SyncProvider(SyncService()),
-          ),
-      ],
+    ChangeNotifierProvider(
+      create: (_) => AuthProvider()..restoreSession(),
       child: const EyeFlowApp(),
     ),
   );
