@@ -18,6 +18,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/models.dart';
 
+/// Production stages in order. Kept in sync with the BOM page so recipe stages
+/// and production stages match.
+const productionStages = ['Prep', 'Mixing', 'Baking', 'Cooling', 'Packed'];
+
 /// One production record as entered on the Production page.
 class ProductionSubmission {
   ProductionSubmission({
@@ -32,7 +36,7 @@ class ProductionSubmission {
     this.batchIds = const {},
     DateTime? recordedAt,
   }) : id = id ?? newUuid(),
-       recordedAt = recordedAt ?? DateTime.now();
+        recordedAt = recordedAt ?? DateTime.now();
 
   final String id;
   final String batchNo;
@@ -110,7 +114,7 @@ class IngredientLot {
 
   bool isExpired(DateTime today) =>
       expiryDate != null &&
-      expiryDate!.isBefore(DateTime(today.year, today.month, today.day));
+          expiryDate!.isBefore(DateTime(today.year, today.month, today.day));
 
   factory IngredientLot.fromMap(Map<String, dynamic> m) => IngredientLot(
     id: m['ing_batch_id'].toString(),
@@ -123,29 +127,34 @@ class IngredientLot {
   );
 }
 
-/// A submitted record shown in the work-in-progress list (FR-02 output).
+/// A batch shown in the work-in-progress list (FR-02 output): its record at
+/// the last stage it was submitted for.
 class WorkInProgressItem {
   const WorkInProgressItem({
     required this.batchNo,
+    required this.productId,
+    required this.stage,
     required this.productName,
     required this.qtyProduced,
     required this.status,
     required this.loggedAt,
   });
 
-  final String batchNo, productName, status;
+  final String batchNo, productId, stage, productName, status;
   final int qtyProduced;
   final DateTime loggedAt;
 
   factory WorkInProgressItem.fromMap(Map<String, dynamic> m) =>
       WorkInProgressItem(
         batchNo: m['batch_no']?.toString() ?? '',
+        productId: m['product_id']?.toString() ?? '',
+        stage: m['stage_name']?.toString() ?? '',
         productName:
-            (m['products'] as Map<String, dynamic>?)?['product_name'] ?? '',
+        (m['products'] as Map<String, dynamic>?)?['product_name'] ?? '',
         qtyProduced: (m['qty_produced'] as num?)?.toInt() ?? 0,
         status: m['status']?.toString() ?? 'Pending',
         loggedAt:
-            DateTime.tryParse(m['logged_at']?.toString() ?? '')?.toLocal() ??
+        DateTime.tryParse(m['logged_at']?.toString() ?? '')?.toLocal() ??
             DateTime.now(),
       );
 }
@@ -171,7 +180,7 @@ class ProductionRepository {
   Future<List<Product>> loadProducts() async {
     final rows = await _cached(
       _productsKey,
-      () => _db.from('products').select().order('product_name'),
+          () => _db.from('products').select().order('product_name'),
     );
     return rows.map((e) => Product.fromMap(e)).toList();
   }
@@ -179,7 +188,7 @@ class ProductionRepository {
   Future<List<Ingredient>> loadIngredients() async {
     final rows = await _cached(
       _ingredientsKey,
-      () => _db.from('ingredients').select().order('name'),
+          () => _db.from('ingredients').select().order('name'),
     );
     return rows.map((e) => Ingredient.fromMap(e)).toList();
   }
@@ -189,11 +198,11 @@ class ProductionRepository {
   Future<Map<String, List<BomLine>>> loadBom() async {
     final rows = await _cached(
       _bomKey,
-      () => _db
+          () => _db
           .from('bom_recipe')
           .select(
-            'product_id, ingredient_id, stage_name, qty_required_per_unit',
-          ),
+        'product_id, ingredient_id, stage_name, qty_required_per_unit',
+      ),
     );
     final result = <String, List<BomLine>>{};
     for (final r in rows) {
@@ -209,11 +218,11 @@ class ProductionRepository {
   Future<Map<String, List<IngredientLot>>> loadBatches() async {
     final rows = await _cached(
       _batchesKey,
-      () => _db
+          () => _db
           .from('ingredient_batch')
           .select(
-            'ing_batch_id, ingredient_id, lot_number, qty_remaining, expiry_date',
-          )
+        'ing_batch_id, ingredient_id, lot_number, qty_remaining, expiry_date',
+      )
           .gt('qty_remaining', 0),
     );
     final result = <String, List<IngredientLot>>{};
@@ -232,31 +241,66 @@ class ProductionRepository {
   }
 
   /// FR-02 output: the work-in-progress list for a stage – this
-  /// supervisor's records at that stage still waiting for verification,
-  /// newest first.
+  /// supervisor's batches whose latest record is at that stage, newest first.
+  /// Verified batches stay listed until they continue to the next stage;
+  /// at the last stage only the ones waiting for verification are shown.
   Future<List<WorkInProgressItem>> loadWorkInProgress(String stage) async {
     final userId = _db.auth.currentUser?.id;
     if (userId == null) return const [];
     final rows = await _db
         .from('production_logs')
         .select(
-          'batch_no, qty_produced, status, logged_at, products(product_name)',
-        )
+      'batch_no, product_id, stage_name, qty_produced, status, logged_at, '
+          'products(product_name)',
+    )
         .eq('stage_name', stage)
-        .eq('status', 'Pending')
+        .inFilter('status', [
+      'Pending',
+      if (stage != productionStages.last) 'Verified',
+    ])
         .eq('logged_by', userId)
         .order('logged_at', ascending: false)
-        .limit(10);
-    return [
+        .limit(50);
+    final items = [
       for (final r in rows as List)
         WorkInProgressItem.fromMap(Map<String, dynamic>.from(r as Map)),
     ];
+    if (items.isEmpty) return items;
+
+    final records = await _db
+        .from('production_logs')
+        .select('batch_no, stage_name')
+        .inFilter('batch_no', [for (final i in items) i.batchNo])
+        .neq('status', 'Rejected');
+    return stillAtStage(items, [
+      for (final r in records as List)
+        (r['batch_no'].toString(), r['stage_name'].toString()),
+      // records still waiting on this phone count too
+      for (final e in await _readQueue())
+        if (e['flagged'] != true)
+          (e['log']['batch_no'].toString(), e['log']['stage_name'].toString()),
+    ]);
   }
 
+  /// Leaves out batches that already have a record at a later stage.
+  /// [records] are (batch number, stage) pairs.
+  static List<WorkInProgressItem> stillAtStage(
+      List<WorkInProgressItem> items,
+      List<(String, String)> records,
+      ) => [
+    for (final i in items)
+      if (!records.any(
+            (r) =>
+        r.$1 == i.batchNo &&
+            productionStages.indexOf(r.$2) > productionStages.indexOf(i.stage),
+      ))
+        i,
+  ];
+
   Future<List<Map<String, dynamic>>> _cached(
-    String key,
-    Future<List<dynamic>> Function() fetch,
-  ) async {
+      String key,
+      Future<List<dynamic>> Function() fetch,
+      ) async {
     final prefs = await SharedPreferences.getInstance();
     try {
       final rows = (await fetch()).cast<Map<String, dynamic>>();
