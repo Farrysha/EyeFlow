@@ -5,6 +5,7 @@ import '../../models/invoice_scan.dart';
 import '../../models/stock_receive.dart';
 import '../../utils/ingredient_match.dart';
 import '../../utils/inventory_format.dart';
+import '../../widgets/app_shell.dart';
 import '../../widgets/inventory/inventory_header.dart';
 import '../../widgets/invoice/invoice_review_editors.dart';
 import '../../widgets/invoice/invoice_review_widgets.dart';
@@ -229,9 +230,8 @@ class _InvoiceReviewPageState extends State<InvoiceReviewPage> {
   Widget build(BuildContext context) {
     final warnings = _warnings;
     final newProductNotes = _newProductNotes;
-    return Scaffold(
-      backgroundColor: inventoryPage,
-      body: Column(
+    return EyeFlowScaffold(
+      child: Column(
         children: [
           InventoryTitleBar(
             title: 'Review Invoice',

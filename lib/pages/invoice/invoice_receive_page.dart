@@ -4,6 +4,7 @@ import '../../constants/inventory_theme.dart';
 import '../../models/invoice_scan.dart';
 import '../../models/stock_receive.dart';
 import '../../utils/stock_value.dart';
+import '../../widgets/app_shell.dart';
 import '../../widgets/inventory/inventory_header.dart';
 import '../../widgets/invoice/invoice_receive_state.dart';
 import '../../widgets/invoice/invoice_receive_widgets.dart';
@@ -92,9 +93,8 @@ class _InvoiceReceivePageState extends State<InvoiceReceivePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: inventoryPage,
-      body: Column(
+    return EyeFlowScaffold(
+      child: Column(
         children: [
           InventoryTitleBar(
             title: 'Receive Stock',

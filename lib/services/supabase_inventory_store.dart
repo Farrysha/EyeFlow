@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/inventory_stock.dart';
+import '../utils/ingredient_code.dart';
 import '../utils/product_image.dart';
 import 'inventory_store.dart';
 
@@ -24,11 +25,12 @@ class SupabaseInventoryStore implements InventoryStore {
         .from('received_invoice_numbers')
         .select('invoice_number');
 
+    final items = [
+      for (final row in rows as List)
+        _itemFromRow(Map<String, dynamic>.from(row as Map)),
+    ];
     return InventorySnapshot(
-      items: [
-        for (final row in rows as List)
-          _itemFromRow(Map<String, dynamic>.from(row as Map)),
-      ],
+      items: await _ensureIngredientCodes(items),
       receivedInvoiceNumbers: {
         for (final row in invoices as List)
           (row as Map)['invoice_number'] as String,
@@ -103,9 +105,17 @@ class SupabaseInventoryStore implements InventoryStore {
       }
     }
 
+    final skuRow = await _db
+        .from('ingredients')
+        .select('sku')
+        .eq('ingredient_id', ingredientId)
+        .maybeSingle();
     return item.copyWith(
       id: saved['ing_batch_id'] as String,
       ingredientId: ingredientId,
+      sku: (skuRow?['sku'] as String?)?.trim().isNotEmpty == true
+          ? (skuRow!['sku'] as String).trim()
+          : item.sku,
       qtyReceived: (saved['qty_received'] as num).toDouble(),
       updatedAt: DateTime.now(),
     );
@@ -168,7 +178,6 @@ class SupabaseInventoryStore implements InventoryStore {
       'unit_of_measure': item.unit,
       'current_unit_cost': item.unitPrice,
       'pack_label': item.packLabel,
-      'sku': item.sku,
       'category': item.category,
       'par_level': item.parLevel,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
@@ -182,10 +191,58 @@ class SupabaseInventoryStore implements InventoryStore {
 
     final inserted = await _db
         .from('ingredients')
-        .insert(payload)
+        .insert({
+          ...payload,
+          'sku': await _nextIngredientCode(),
+        })
         .select('ingredient_id')
         .single();
     return inserted['ingredient_id'] as String;
+  }
+
+  Future<String> _nextIngredientCode() async {
+    final rows = await _db.from('ingredients').select('sku');
+    return nextIngredientCode([
+      for (final row in rows as List) ((row as Map)['sku'] as String?) ?? '',
+    ]);
+  }
+
+  Future<List<InventoryStockItem>> _ensureIngredientCodes(
+    List<InventoryStockItem> items,
+  ) async {
+    final assigned = <String, String>{};
+    for (final item in items) {
+      final key = item.ingredientId ?? item.name.toLowerCase();
+      if (isIngredientCode(item.sku)) assigned[key] = item.sku;
+    }
+
+    final used = {
+      for (final item in items)
+        if (isIngredientCode(item.sku)) item.sku,
+      ...assigned.values,
+    };
+    final updated = <InventoryStockItem>[];
+    for (final item in items) {
+      final key = item.ingredientId ?? item.name.toLowerCase();
+      var code = assigned[key];
+      if (code == null) {
+        code = nextIngredientCode(used);
+        assigned[key] = code;
+        used.add(code);
+        final ingredientId = item.ingredientId;
+        if (ingredientId != null && ingredientId.isNotEmpty) {
+          await _db
+              .from('ingredients')
+              .update({
+                'sku': code,
+                'updated_at': DateTime.now().toUtc().toIso8601String(),
+              })
+              .eq('ingredient_id', ingredientId);
+        }
+      }
+      updated.add(item.sku == code ? item : item.copyWith(sku: code));
+    }
+    return updated;
   }
 
   InventoryStockItem _itemFromRow(Map<String, dynamic> row) {
@@ -196,6 +253,7 @@ class SupabaseInventoryStore implements InventoryStore {
     final packLabel = (ingredient['pack_label'] as String?)?.trim();
     final lot = (row['lot_number'] as String?)?.trim() ?? '';
     final expiryRaw = row['expiry_date'] as String?;
+    final receivedRaw = row['received_date'] as String?;
     final updatedRaw =
         (row['updated_at'] as String?) ?? (ingredient['updated_at'] as String?);
     return InventoryStockItem(
@@ -205,9 +263,7 @@ class SupabaseInventoryStore implements InventoryStore {
       packLabel: (packLabel == null || packLabel.isEmpty)
           ? (unit ?? 'pcs')
           : packLabel,
-      sku: ((ingredient['sku'] as String?)?.trim().isNotEmpty ?? false)
-          ? (ingredient['sku'] as String).trim()
-          : lot,
+      sku: (ingredient['sku'] as String?)?.trim() ?? '',
       category: ((ingredient['category'] as String?)?.trim().isNotEmpty ?? false)
           ? (ingredient['category'] as String).trim()
           : 'Dry Ingredients',
@@ -231,6 +287,9 @@ class SupabaseInventoryStore implements InventoryStore {
       supplier: (row['supplier_name'] as String?)?.trim() ?? '',
       qtyReceived: (row['qty_received'] as num?)?.toDouble(),
       imagePath: (ingredient['image_path'] as String?)?.trim(),
+      receivedAt: receivedRaw == null
+          ? DateTime.now()
+          : DateTime.tryParse(receivedRaw) ?? DateTime.now(),
     );
   }
 

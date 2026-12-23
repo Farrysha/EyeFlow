@@ -16,7 +16,7 @@ class InventoryTitleBar extends StatelessWidget {
   const InventoryTitleBar({
     super.key,
     required this.onBack,
-    this.title = 'Ingredients',
+    this.title = 'Ingredient Inventory',
     this.safeArea = false,
   });
 
@@ -37,12 +37,15 @@ class InventoryTitleBar extends StatelessWidget {
                 onPressed: onBack,
                 icon: const Icon(Icons.chevron_left, size: 30, color: inventoryInk),
               ),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: inventoryInk,
+              Expanded(
+                child: Text(
+                  title,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: inventoryInk,
+                  ),
                 ),
               ),
             ],
