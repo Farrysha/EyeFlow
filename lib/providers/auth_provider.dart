@@ -31,6 +31,10 @@ const _access = <UserRole, Set<Feature>>{
     Feature.batchTracking,
   },
   UserRole.management: {
+    Feature.production ,
+    Feature.verification ,
+    Feature.inventory ,
+    Feature.aiScan ,
     Feature.reports,
     Feature.bom,
     Feature.batchTracking,
