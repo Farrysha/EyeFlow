@@ -107,12 +107,12 @@ class _BomViewState extends State<_BomView> {
                       const SizedBox(height: 16),
                       if (bom.selected != null) ...[
                         Text(
-                          'Recipe (per 1 unit)',
+                          'Recipe (per 1 batch)',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                         const SizedBox(height: 8),
                         for (var i = 0; i < bom.lines.length; i++)
-                          _LineEditor(index: i),
+                          _LineEditor(key: ObjectKey(bom.lines[i]), index: i),
                         TextButton.icon(
                           onPressed: bom.addLine,
                           icon: const Icon(Icons.add),
@@ -144,7 +144,7 @@ class _BomViewState extends State<_BomView> {
                                       decimal: true,
                                     ),
                                 decoration: const InputDecoration(
-                                  labelText: 'Production quantity',
+                                  labelText: 'Number of batches',
                                   border: OutlineInputBorder(),
                                 ),
                               ),
@@ -153,6 +153,7 @@ class _BomViewState extends State<_BomView> {
                             SizedBox(
                               height: 48,
                               child: FilledButton.tonal(
+                                style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
                                 onPressed: () => bom.calculate(
                                   double.tryParse(_prodQty.text) ?? 0,
                                 ),
@@ -201,7 +202,7 @@ class _BomViewState extends State<_BomView> {
 /// one recipe row: ingredient, production stage and quantity per unit
 class _LineEditor extends StatelessWidget {
   final int index;
-  const _LineEditor({required this.index});
+  const _LineEditor({super.key, required this.index});
 
   @override
   Widget build(BuildContext context) {
@@ -238,6 +239,7 @@ class _LineEditor extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox (height: 12),
             Row(
               children: [
                 Expanded(

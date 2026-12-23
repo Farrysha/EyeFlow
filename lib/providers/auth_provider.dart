@@ -8,7 +8,6 @@ enum Feature {
   production,
   verification,
   inventory,
-  batchTracking,
   reports,
   bom,
   aiAssistant,
@@ -20,7 +19,6 @@ const _access = <UserRole, Set<Feature>>{
     Feature.production,
     Feature.inventory,
     Feature.aiScan,
-    Feature.batchTracking,
     Feature.reports,
     Feature.aiAssistant,
   },
@@ -28,12 +26,14 @@ const _access = <UserRole, Set<Feature>>{
   UserRole.inventoryStaff: {
     Feature.inventory,
     Feature.aiScan,
-    Feature.batchTracking,
   },
   UserRole.management: {
+    Feature.production ,
+    Feature.verification ,
+    Feature.inventory ,
+    Feature.aiScan ,
     Feature.reports,
     Feature.bom,
-    Feature.batchTracking,
     Feature.aiAssistant,
   },
 };
