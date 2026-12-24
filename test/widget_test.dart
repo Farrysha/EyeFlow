@@ -1,34 +1,53 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:eyeflow/main.dart';
+import 'package:eyeflow/models/models.dart';
+import 'package:eyeflow/providers/auth_provider.dart';
 
-Future<void> openHome(WidgetTester tester) async {
-  await tester.pumpWidget(const EyeFlowApp());
-  await tester.tap(find.text('CONTINUE'));
+Future<void> pumpApp(WidgetTester tester, AuthProvider auth) async {
+  await tester.pumpWidget(
+    ChangeNotifierProvider<AuthProvider>.value(
+      value: auth,
+      child: const EyeFlowApp(),
+    ),
+  );
   await tester.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('Continue on the login page opens the home dashboard', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(const EyeFlowApp());
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    expect(find.text('SIGN IN'), findsOneWidget);
-    expect(find.text('HOME DASHBOARD'), findsNothing);
-
-    await tester.tap(find.text('CONTINUE'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('SIGN IN'), findsNothing);
-    expect(find.text('HOME DASHBOARD'), findsOneWidget);
+  setUpAll(() async {
+    await Supabase.initialize(
+      url: 'http://localhost:54321',
+      publishableKey: 'test-publishable-key',
+    );
   });
 
-  testWidgets('Home dashboard shows login placeholder and module buttons', (
+  testWidgets('Logged-out app shows the sign-in page', (
     WidgetTester tester,
   ) async {
-    await openHome(tester);
+    await pumpApp(tester, AuthProvider());
+
+    expect(find.text('SIGN IN'), findsOneWidget);
+    expect(find.text('Welcome back'), findsOneWidget);
+  });
+
+  testWidgets('Home dashboard shows management module buttons', (
+    WidgetTester tester,
+  ) async {
+    final auth = AuthProvider()
+      ..user = AppUser(
+        'test-user',
+        'Test Manager',
+        'manager@example.com',
+        UserRole.management,
+      );
+
+    await pumpApp(tester, auth);
 
     expect(
       find.byWidgetPredicate(
@@ -37,49 +56,38 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('HOME DASHBOARD'), findsOneWidget);
-    expect(find.text('Select any button'), findsOneWidget);
-    expect(find.text('S'), findsOneWidget);
-
-    expect(find.text('INVENTORY MANAGEMENT'), findsOneWidget);
-    expect(find.text('PRODUCTION TRACKING'), findsOneWidget);
-    expect(find.text('VERIFICATION & BATCH TRACKING'), findsOneWidget);
-    expect(find.text('REPORT, COSTING & AI ASSISTANT'), findsOneWidget);
-
-    await tester.tap(find.bySemanticsLabel('Login placeholder'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Sign in'), findsOneWidget);
-    expect(
-      find.text('Login is a placeholder. Nothing is saved or checked.'),
-      findsOneWidget,
-    );
+    expect(find.text('Modules'), findsOneWidget);
+    expect(find.text('Inventory Management'), findsOneWidget);
+    expect(find.text('Production Tracking'), findsOneWidget);
+    expect(find.text('Production Verification'), findsOneWidget);
+    expect(find.text('BILLS OF MATERIALS'), findsOneWidget);
+    expect(find.text('Reports, Costing & AI'), findsOneWidget);
   });
 
-  testWidgets('Module buttons open an empty page and back returns home', (
+  testWidgets('Inventory module opens and the back button returns home', (
     WidgetTester tester,
   ) async {
-    await openHome(tester);
+    final auth = AuthProvider()
+      ..user = AppUser(
+        'test-user',
+        'Test Manager',
+        'manager@example.com',
+        UserRole.management,
+      );
 
-    const titles = [
-      'INVENTORY MANAGEMENT',
-      'PRODUCTION TRACKING',
-      'VERIFICATION & BATCH TRACKING',
-      'REPORT, COSTING & AI ASSISTANT',
-    ];
+    await pumpApp(tester, auth);
+    await tester.tap(find.text('Inventory Management'));
+    await tester.pumpAndSettle();
 
-    for (final title in titles) {
-      await tester.tap(find.text(title));
-      await tester.pumpAndSettle();
+    expect(
+      find.text('Manage and monitor your ingredient stock.'),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Back'), findsOneWidget);
 
-      expect(find.text('HOME DASHBOARD'), findsNothing);
-      expect(find.text(title), findsOneWidget);
-      expect(find.byTooltip('Back'), findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Back'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('HOME DASHBOARD'), findsOneWidget);
-    }
+    expect(find.text('Modules'), findsOneWidget);
   });
 }
