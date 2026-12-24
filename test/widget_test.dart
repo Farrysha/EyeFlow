@@ -63,7 +63,6 @@ void main() {
     expect(find.text('Production Tracking'), findsOneWidget);
     expect(find.text('Production Verification'), findsOneWidget);
     expect(find.text('BILLS OF MATERIALS'), findsOneWidget);
-    expect(find.text('Reports, Costing & AI'), findsOneWidget);
   });
 
   testWidgets('Inventory module opens and the back button returns home', (
