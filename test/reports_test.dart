@@ -136,6 +136,65 @@ void main() {
     });
   });
 
+  group('FR-06 unit cost of a batch recorded at several stages', () {
+    // Manual calculation: Prep 10 kg × RM 15 = 150, Packed 100 boxes ×
+    // RM 0.50 = 50 → RM 200. 100 units at Prep, 95 finished at Packed.
+    List<Map<String, dynamic>> batch({String packed = 'Verified'}) => [
+      _log(
+        batch: 'B-9',
+        product: 'Cheese Puffs',
+        produced: 95,
+        stage: 'Packed',
+        status: packed,
+        ingredients: [_ingredient('Box', 100, 0.50, unit: 'pcs')],
+      ),
+      for (final stage in ['Cooling', 'Baking', 'Mixing'])
+        _log(
+          batch: 'B-9',
+          product: 'Cheese Puffs',
+          produced: 100,
+          stage: stage,
+          ingredients: [],
+        ),
+      _log(
+        batch: 'B-9',
+        product: 'Cheese Puffs',
+        produced: 100,
+        stage: 'Prep',
+        ingredients: [_ingredient('Wheat Flour', 10, 15)],
+      ),
+    ];
+
+    test('TC-FR06-17 units are counted once and every stage\'s cost is kept', () {
+      for (final rows in [batch(), batch().reversed.toList()]) {
+        final r = SupabaseReportsRepository.buildCosting(rows, now: _now);
+        expect(r.totalUnits, 95);
+        expect(r.totalCost, _rm(200));
+        expect(r.products.single.costPerUnit, _rm(2.11));
+      }
+    });
+
+    test('TC-FR06-18 a stage still Pending does not count yet', () {
+      final r = SupabaseReportsRepository.buildCosting(
+        batch(packed: 'Pending'),
+        now: _now,
+      );
+      expect(r.totalUnits, 100);
+      expect(r.totalCost, _rm(150));
+      expect(r.products.single.costPerUnit, _rm(1.50));
+    });
+
+    test('TC-FR06-19 different batches of one product are added together', () {
+      final r = SupabaseReportsRepository.buildCosting([
+        ...batch(),
+        ..._sampleMonth(),
+      ], now: _now);
+      final puffs = r.products.firstWhere((p) => p.name == 'Cheese Puffs');
+      expect(puffs.units, 195);
+      expect(puffs.costPerUnit, _rm(1.19)); // 231.40 ÷ 195
+    });
+  });
+
   group('FR-06 AC-02: unit cost change is reflected', () {
     test('TC-FR06-05 a new ingredient unit cost recalculates the report', () {
       // Flour goes from RM 2.50 to RM 3.00:
@@ -206,6 +265,42 @@ void main() {
         {for (final x in r.reasons) x.name: x.percent},
         {'Overbaked': 71.4, 'Spillage': 28.6},
       );
+    });
+
+    test('TC-FR06-20 a batch with several stages is counted once', () {
+      // 98 left after Baking (2 wasted), 95 after Packed (3 wasted):
+      // 5 wasted ÷ (95 finished + 5 wasted) = 5%.
+      final stages = [
+        for (final (stage, produced, wasted) in [
+          ('Prep', 100, 0),
+          ('Mixing', 100, 0),
+          ('Baking', 98, 2),
+          ('Cooling', 98, 0),
+          ('Packed', 95, 3),
+        ])
+          _log(
+            batch: 'B-9',
+            product: 'Cheese Puffs',
+            produced: produced,
+            wasted: wasted,
+            stage: stage,
+            reason: wasted > 0 ? 'Overbaked' : null,
+            ingredients: [],
+          ),
+      ];
+      for (final order in [stages, stages.reversed.toList()]) {
+        final r = SupabaseReportsRepository.buildWastage(order);
+        expect(r.ratePercent, 5.0);
+        expect(r.batches.single.percent, 5.0);
+        expect(
+          {for (final s in r.stages) s.stage: s.qty},
+          {'Baking': 2, 'Packed': 3},
+        );
+      }
+
+      // With B-1 to B-3 above: 12 wasted ÷ 300 = 4%.
+      final all = SupabaseReportsRepository.buildWastage([...rows, ...stages]);
+      expect(all.ratePercent, 4.0);
     });
   });
 
