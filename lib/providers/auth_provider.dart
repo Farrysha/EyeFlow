@@ -12,7 +12,6 @@ enum Feature {
   bom,
   aiAssistant,
   aiScan,
-  batchTracking,
 }
 
 const _access = <UserRole, Set<Feature>>{
@@ -33,7 +32,6 @@ const _access = <UserRole, Set<Feature>>{
     Feature.reports,
     Feature.bom,
     Feature.aiAssistant,
-    Feature.batchTracking, //Ijust put this here to resolve error; please correct it later
   },
 };
 
