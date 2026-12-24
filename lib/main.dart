@@ -8,6 +8,7 @@ import 'database/offline_database.dart';
 import 'pages/home.dart';
 import 'pages/login.dart';
 import 'providers/auth_provider.dart';
+import 'services/auto_sync.dart';
 import 'theme/app_theme.dart';
 
 // Pass at build time: --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_PUBLISHABLE_KEY=...
@@ -40,6 +41,7 @@ Future<void> main() async {
     url: _supabaseUrl,
     publishableKey: _supabaseAnonKey,
   );
+  AutoSync().start();
   runApp(
     ChangeNotifierProvider(
       create: (_) => AuthProvider()..restoreSession(),

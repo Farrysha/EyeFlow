@@ -4,8 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import '../services/sync/sync_service.dart';
 
-/// UI-facing synchronization state. Feature repositories enqueue operations;
-/// this provider exposes connection and queue status to the application shell.
+//Feature repositories enqueue operations for offline sync;
 class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   SyncProvider(this.service) {
     WidgetsBinding.instance.addObserver(this);

@@ -6,6 +6,7 @@ import '../../models/inventory_stock.dart';
 import '../../models/invoice_scan.dart';
 import '../../models/stock_receive.dart';
 import '../../services/inventory_store.dart';
+import '../../services/offline_inventory_store.dart';
 import '../../services/invoice_scan_service.dart';
 import '../../utils/inventory_categories.dart';
 import '../../utils/inventory_query.dart';
@@ -91,7 +92,7 @@ class _InventoryPageState extends State<InventoryPage> {
   @override
   void initState() {
     super.initState();
-    _store = widget.store ?? SupabaseInventoryStore();
+    _store = widget.store ?? OfflineInventoryStore();
     _loadStock();
   }
 

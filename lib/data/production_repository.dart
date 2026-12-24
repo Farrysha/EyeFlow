@@ -36,7 +36,7 @@ class ProductionSubmission {
     this.batchIds = const {},
     DateTime? recordedAt,
   }) : id = id ?? newUuid(),
-        recordedAt = recordedAt ?? DateTime.now();
+       recordedAt = recordedAt ?? DateTime.now();
 
   final String id;
   final String batchNo;
@@ -114,7 +114,7 @@ class IngredientLot {
 
   bool isExpired(DateTime today) =>
       expiryDate != null &&
-          expiryDate!.isBefore(DateTime(today.year, today.month, today.day));
+      expiryDate!.isBefore(DateTime(today.year, today.month, today.day));
 
   factory IngredientLot.fromMap(Map<String, dynamic> m) => IngredientLot(
     id: m['ing_batch_id'].toString(),
@@ -150,11 +150,11 @@ class WorkInProgressItem {
         productId: m['product_id']?.toString() ?? '',
         stage: m['stage_name']?.toString() ?? '',
         productName:
-        (m['products'] as Map<String, dynamic>?)?['product_name'] ?? '',
+            (m['products'] as Map<String, dynamic>?)?['product_name'] ?? '',
         qtyProduced: (m['qty_produced'] as num?)?.toInt() ?? 0,
         status: m['status']?.toString() ?? 'Pending',
         loggedAt:
-        DateTime.tryParse(m['logged_at']?.toString() ?? '')?.toLocal() ??
+            DateTime.tryParse(m['logged_at']?.toString() ?? '')?.toLocal() ??
             DateTime.now(),
       );
 }
@@ -164,8 +164,6 @@ enum SubmitOutcome { saved, queued }
 class ProductionRepository {
   ProductionRepository({this.client});
 
-  /// Leave null to use the app's Supabase client. It is looked up on first
-  /// use, so tests can subclass this repository without Supabase.
   final SupabaseClient? client;
 
   SupabaseClient get _db => client ?? Supabase.instance.client;
@@ -180,7 +178,7 @@ class ProductionRepository {
   Future<List<Product>> loadProducts() async {
     final rows = await _cached(
       _productsKey,
-          () => _db.from('products').select().order('product_name'),
+      () => _db.from('products').select().order('product_name'),
     );
     return rows.map((e) => Product.fromMap(e)).toList();
   }
@@ -188,21 +186,20 @@ class ProductionRepository {
   Future<List<Ingredient>> loadIngredients() async {
     final rows = await _cached(
       _ingredientsKey,
-          () => _db.from('ingredients').select().order('name'),
+      () => _db.from('ingredients').select().order('name'),
     );
     return rows.map((e) => Ingredient.fromMap(e)).toList();
   }
 
-  /// Recipe lines for every product (cached together so offline works for any
-  /// product). Returns productId -> lines.
+  /// Recipe lines for every product; cached together so offline works
   Future<Map<String, List<BomLine>>> loadBom() async {
     final rows = await _cached(
       _bomKey,
-          () => _db
+      () => _db
           .from('bom_recipe')
           .select(
-        'product_id, ingredient_id, stage_name, qty_required_per_unit',
-      ),
+            'product_id, ingredient_id, stage_name, qty_required_per_unit',
+          ),
     );
     final result = <String, List<BomLine>>{};
     for (final r in rows) {
@@ -213,16 +210,15 @@ class ProductionRepository {
     return result;
   }
 
-  /// Lots that still have stock, grouped by ingredient, soonest expiry first
-  /// (so the first lot is the default pick). Returns ingredientId -> lots.
+  // Lots that still have stock, grouped by ingredient, soonest expiry first
   Future<Map<String, List<IngredientLot>>> loadBatches() async {
     final rows = await _cached(
       _batchesKey,
-          () => _db
+      () => _db
           .from('ingredient_batch')
           .select(
-        'ing_batch_id, ingredient_id, lot_number, qty_remaining, expiry_date',
-      )
+            'ing_batch_id, ingredient_id, lot_number, qty_remaining, expiry_date',
+          )
           .gt('qty_remaining', 0),
     );
     final result = <String, List<IngredientLot>>{};
@@ -250,14 +246,14 @@ class ProductionRepository {
     final rows = await _db
         .from('production_logs')
         .select(
-      'batch_no, product_id, stage_name, qty_produced, status, logged_at, '
+          'batch_no, product_id, stage_name, qty_produced, status, logged_at, '
           'products(product_name)',
-    )
+        )
         .eq('stage_name', stage)
         .inFilter('status', [
-      'Pending',
-      if (stage != productionStages.last) 'Verified',
-    ])
+          'Pending',
+          if (stage != productionStages.last) 'Verified',
+        ])
         .eq('logged_by', userId)
         .order('logged_at', ascending: false)
         .limit(50);
@@ -282,25 +278,25 @@ class ProductionRepository {
     ]);
   }
 
-  /// Leaves out batches that already have a record at a later stage.
-  /// [records] are (batch number, stage) pairs.
+  // Leaves out batches that already have a record at a later stage.
+  // [records] are (batch number, stage) pairs.
   static List<WorkInProgressItem> stillAtStage(
-      List<WorkInProgressItem> items,
-      List<(String, String)> records,
-      ) => [
+    List<WorkInProgressItem> items,
+    List<(String, String)> records,
+  ) => [
     for (final i in items)
       if (!records.any(
-            (r) =>
-        r.$1 == i.batchNo &&
+        (r) =>
+            r.$1 == i.batchNo &&
             productionStages.indexOf(r.$2) > productionStages.indexOf(i.stage),
       ))
         i,
   ];
 
   Future<List<Map<String, dynamic>>> _cached(
-      String key,
-      Future<List<dynamic>> Function() fetch,
-      ) async {
+    String key,
+    Future<List<dynamic>> Function() fetch,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
     try {
       final rows = (await fetch()).cast<Map<String, dynamic>>();
@@ -359,27 +355,40 @@ class ProductionRepository {
   /// connection problem and keeps the rest for next time.
   /// A record the server rejects (e.g. a conflict) is NOT deleted: it stays on
   /// the phone, flagged for review, and is skipped by later syncs.
-  Future<SyncResult> syncQueue() async {
-    final q = await _readQueue();
+  Future<SyncResult> syncQueue() =>
+      _inFlight ??= _syncQueue().whenComplete(() => _inFlight = null);
+
+  /// Stops the page and background sync from sending the same queue at once.
+  static Future<SyncResult>? _inFlight;
+
+  Future<SyncResult> _syncQueue() async {
     var sent = 0, newlyFlagged = 0;
-    for (var i = 0; i < q.length;) {
-      if (q[i]['flagged'] == true) {
-        i++;
-        continue;
-      }
+    for (final entry in await _readQueue()) {
+      if (entry['flagged'] == true) continue;
+      String? rejected;
       try {
-        await send(_payloadOf(q[i]));
-        sent++;
-        q.removeAt(i);
+        await send(_payloadOf(entry));
       } on PostgrestException catch (e) {
-        q[i] = {...q[i], 'flagged': true, 'error': e.message};
-        newlyFlagged++;
-        i++;
+        rejected = e.message;
       } catch (_) {
         break; // still offline
       }
-      await _writeQueue(q);
+      // Read again: a new record may have been queued while we were sending.
+      final latest = await _readQueue();
+      final i = latest.indexWhere(
+        (e) => e['log']['prod_log_id'] == entry['log']['prod_log_id'],
+      );
+      if (i == -1) continue;
+      if (rejected == null) {
+        latest.removeAt(i);
+        sent++;
+      } else {
+        latest[i] = {...latest[i], 'flagged': true, 'error': rejected};
+        newlyFlagged++;
+      }
+      await _writeQueue(latest);
     }
+    final q = await _readQueue();
     return SyncResult(
       sent: sent,
       newlyFlagged: newlyFlagged,
