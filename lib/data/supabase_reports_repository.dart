@@ -13,11 +13,10 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../pages/reports.dart';
-import 'production_repository.dart' show productionStages;
 
 class SupabaseReportsRepository implements ReportsRepository {
   SupabaseReportsRepository({SupabaseClient? client, this.verifiedOnly = true})
-      : _db = client ?? Supabase.instance.client;
+    : _db = client ?? Supabase.instance.client;
 
   final SupabaseClient _db;
 
@@ -32,22 +31,22 @@ class SupabaseReportsRepository implements ReportsRepository {
     var query = _db
         .from('production_logs')
         .select(
-      'product_id, batch_no, stage_name, qty_produced, qty_wasted, '
+          'product_id, batch_no, stage_name, qty_produced, qty_wasted, '
           'wastage_reason, status, logged_at, '
           'products(product_name, selling_price), '
           'production_ingredients(qty_used, '
           'ingredients(name, unit_of_measure, current_unit_cost), '
           'ingredient_batch(unit_cost))',
-    )
+        )
         .gte('logged_at', f.from.toUtc().toIso8601String())
         .lt(
-      'logged_at',
-      DateTime(
-        f.to.year,
-        f.to.month,
-        f.to.day + 1,
-      ).toUtc().toIso8601String(),
-    )
+          'logged_at',
+          DateTime(
+            f.to.year,
+            f.to.month,
+            f.to.day + 1,
+          ).toUtc().toIso8601String(),
+        )
         .neq('status', 'Rejected');
     if (verifiedOnly) query = query.eq('status', 'Verified');
     if (f.productId != null) query = query.eq('product_id', f.productId!);
@@ -104,10 +103,10 @@ class SupabaseReportsRepository implements ReportsRepository {
         await _db
             .from('products')
             .update({
-          'calculated_unit_cost': double.parse(
-            p.costPerUnit.toStringAsFixed(4),
-          ),
-        })
+              'calculated_unit_cost': double.parse(
+                p.costPerUnit.toStringAsFixed(4),
+              ),
+            })
             .eq('product_id', p.productId!);
       } catch (_) {
         /* no permission or offline – not needed to show the report */
@@ -127,9 +126,9 @@ class SupabaseReportsRepository implements ReportsRepository {
     await _db
         .from('ingredient_batch')
         .select(
-      'ingredient_id, qty_remaining, '
+          'ingredient_id, qty_remaining, '
           'ingredients(name, unit_of_measure, par_level)',
-    ),
+        ),
   );
 
   // ── Calculations (pure, no network – unit tested in test/reports_test.dart)
@@ -144,13 +143,12 @@ class SupabaseReportsRepository implements ReportsRepository {
 
   // ── Costing ────────────────────────────────────────────────────────────────
   /// Cost of each record = Σ qty_used × current_unit_cost of its ingredients.
-  /// A product's cost adds up every stage; its units come from [_batches].
   static CostingReport buildCosting(
-      List<dynamic> rows, {
-        required DateTime now,
-        bool verifiedOnly = true,
-        String? periodLabel,
-      }) {
+    List<dynamic> rows, {
+    required DateTime now,
+    bool verifiedOnly = true,
+    String? periodLabel,
+  }) {
     final logs = _logs(rows, verifiedOnly);
     final byIngredient = <String, double>{};
     final units = <String, int>{};
@@ -158,14 +156,12 @@ class SupabaseReportsRepository implements ReportsRepository {
     final info = <String, _Log>{}; // product name -> a record (id, price)
     for (final l in logs) {
       info.putIfAbsent(l.product, () => l);
+      units.update(l.product, (v) => v + l.output, ifAbsent: () => l.output);
       for (final i in l.ingredients) {
         byIngredient.update(i.name, (v) => v + i.cost, ifAbsent: () => i.cost);
         cost.update(l.product, (v) => v + i.cost, ifAbsent: () => i.cost);
       }
       cost.putIfAbsent(l.product, () => 0);
-    }
-    for (final b in _batches(logs)) {
-      units.update(b.product, (v) => v + b.output, ifAbsent: () => b.output);
     }
     return CostingReport(
       periodLabel: periodLabel ?? ReportFilter.thisMonth(now).label,
@@ -185,36 +181,13 @@ class SupabaseReportsRepository implements ReportsRepository {
     );
   }
 
-  /// One entry per batch. A batch has one record per stage, so its output is
-  /// taken from its latest stage only; units wasted are added up.
-  static Iterable<_Batch> _batches(List<_Log> logs) {
-    final batches = <(String, String), _Batch>{};
-    for (final l in logs) {
-      final batch = batches.putIfAbsent((
-      l.product,
-      l.batchNo,
-      ), () => _Batch(l.product, l.batchNo));
-      final stage = productionStages.indexOf(l.stage);
-      if (batch.stage == null || stage > batch.stage!) {
-        batch
-          ..stage = stage
-          ..output = l.output;
-      } else if (stage == batch.stage) {
-        batch.output += l.output;
-      }
-      batch.wasted += l.wasted;
-    }
-    return batches.values;
-  }
-
   // ── Wastage ────────────────────────────────────────────────────────────────
-  /// Wastage rate = units wasted at any stage ÷ (units produced + wasted),
-  /// with each batch's units counted once. A record's waste cost is its
-  /// ingredient cost × the share wasted at that stage.
+  /// Wastage rate = wasted ÷ (produced + wasted). A record's waste cost is its
+  /// ingredient cost × that same share.
   static WastageReport buildWastage(
-      List<dynamic> rows, {
-        bool verifiedOnly = true,
-      }) {
+    List<dynamic> rows, {
+    bool verifiedOnly = true,
+  }) {
     final logs = _logs(rows, verifiedOnly);
     var produced = 0, wasted = 0;
     var wasteCost = 0.0;
@@ -223,23 +196,16 @@ class SupabaseReportsRepository implements ReportsRepository {
     final wastedIng = <String, _WasteAcc>{};
     final batches = <BatchWastage>[];
 
-    for (final b in _batches(logs)) {
-      final total = b.output + b.wasted;
-      produced += total;
-      wasted += b.wasted;
-      if (b.wasted == 0) continue;
-      batches.add(
-        BatchWastage(b.batchNo, b.product, _round1(b.wasted * 100 / total)),
-      );
-    }
-
     for (final l in logs) {
+      produced += l.output + l.wasted;
+      wasted += l.wasted;
       if (l.wasted == 0) continue;
       final share = l.wasteShare;
+      batches.add(BatchWastage(l.batchNo, l.product, _round1(share * 100)));
       stages.update(l.stage, (v) => v + l.wasted, ifAbsent: () => l.wasted);
       reasons.update(
         l.reason ?? 'Unspecified',
-            (v) => v + l.wasted,
+        (v) => v + l.wasted,
         ifAbsent: () => l.wasted,
       );
       for (final i in l.ingredients) {
@@ -309,13 +275,6 @@ class SupabaseReportsRepository implements ReportsRepository {
 double _d(dynamic v) => v == null ? 0 : (v as num).toDouble();
 double _round1(double v) => (v * 10).roundToDouble() / 10;
 
-class _Batch {
-  _Batch(this.product, this.batchNo);
-  final String product, batchNo;
-  int? stage;
-  int output = 0, wasted = 0;
-}
-
 class _WasteAcc {
   _WasteAcc(this.unit);
   final String unit;
@@ -349,7 +308,7 @@ class _Log {
   final String? reason;
   final List<_UsedIngredient> ingredients;
 
-  /// Fraction of what went into this stage that ended up as waste.
+  /// Fraction of what went into this batch that ended up as waste.
   double get wasteShare =>
       output + wasted == 0 ? 0 : wasted / (output + wasted);
 
